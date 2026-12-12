@@ -140,7 +140,7 @@ class UsageSettings:
     ``header_probe`` on.
 
     ``request_log``: log one INFO line per usage endpoint request (outcome,
-    slot, a token tag, process, request and cf-ray ids) so a 429 can be traced
+    slot, a token tag, process, and safe quota headers) so a 429 can be traced
     to what sent it. Off by default; it adds no request.
     """
 
@@ -272,7 +272,7 @@ SETTING_SPECS: dict[str, SettingSpec] = {
         ),
         SettingSpec(
             "usage", "requestLog", "request_log", "bool",
-            help="Log one line per usage request (slot, token tag, request id, cf-ray) to trace a 429 (opt-in)",
+            help="Log one line per usage request (slot, token tag, quota status) to trace a 429 (opt-in)",
         ),
     )
 }

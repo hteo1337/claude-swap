@@ -97,7 +97,7 @@ def test_item_exists_false_on_rc44_and_errors():
 
 
 # ---------------------------------------------------------------------------
-# set_password — stdin (security -i) vs argv fallback
+# set_password — stdin (security -i)
 # ---------------------------------------------------------------------------
 
 
@@ -118,25 +118,35 @@ def test_set_password_small_payload_uses_security_i_stdin():
         assert '-a "acct"' in stdin and '-s "svc"' in stdin
 
 
-def test_set_password_large_payload_falls_back_to_argv():
+def test_set_password_large_payload_never_spawns():
     big = "x" * macos_keychain.SECURITY_STDIN_LINE_LIMIT  # hex doubles the length
     with patch("claude_swap.macos_keychain.subprocess.run") as run:
         run.return_value = _completed(0)
-        macos_keychain.set_password("svc", "acct", big)
+        with pytest.raises(macos_keychain.KeychainPayloadTooLarge, match="stdin line limit"):
+            macos_keychain.set_password("svc", "acct", big)
 
-        args = run.call_args.args[0]
-        assert args[:3] == ["/usr/bin/security", "add-generic-password", "-U"]  # argv path
-        assert "input" not in run.call_args.kwargs  # not via stdin
-        # Hex value passed as a raw list element (no shell, no quoting).
-        assert big.encode().hex() in args
-        assert "acct" in args and "svc" in args
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("line_break", ["\r", "\n"])
+@pytest.mark.parametrize("field", ["service", "account"])
+def test_set_password_rejects_line_breaks_before_spawning(line_break, field):
+    values = {"service": "svc", "account": "acct", "password": "fake-secret"}
+    values[field] += line_break
+    with patch("claude_swap.macos_keychain.subprocess.run") as run:
+        run.return_value = _completed(0)
+        with pytest.raises(macos_keychain.KeychainError, match="Line breaks"):
+            macos_keychain.set_password(**values)
+
+    run.assert_not_called()
 
 
 def test_set_password_raises_on_nonzero():
     with patch("claude_swap.macos_keychain.subprocess.run") as run:
-        run.return_value = _completed(45, stderr="nope")
-        with pytest.raises(macos_keychain.KeychainError):
-            macos_keychain.set_password("svc", "acct", "secret")
+        run.return_value = _completed(45, stderr="fake-secret")
+        with pytest.raises(macos_keychain.KeychainError, match="rc=45") as raised:
+            macos_keychain.set_password("svc", "acct", "fake-secret")
+        assert "fake-secret" not in str(raised.value)
 
 
 def test_set_get_roundtrip_hex_is_decodable():

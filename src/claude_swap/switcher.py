@@ -3287,8 +3287,8 @@ class ClaudeAccountSwitcher:
             return False
         try:
             live = self._read_active_credentials()
-        except Exception:
-            self._logger.debug("live credential read failed", exc_info=True)
+        except Exception as e:
+            self._logger.debug("live credential read failed: %s", type(e).__name__)
             return None
         if live.value is None or live.keychain_unavailable or live.degraded:
             return None
@@ -4208,8 +4208,8 @@ class ClaudeAccountSwitcher:
             return label_slot, None
         try:
             active = self._read_active_credentials()
-        except Exception:
-            self._logger.debug("live credential read failed", exc_info=True)
+        except Exception as e:
+            self._logger.debug("live credential read failed: %s", type(e).__name__)
             return label_slot, None
         live = active.value
         if not live or active.keychain_unavailable or active.degraded:
