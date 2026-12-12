@@ -210,7 +210,7 @@ class TestCallSites:
             macos_keychain.get_password("svc", "acct")
         with pytest.raises(macos_keychain.KeychainError):
             macos_keychain.set_password("svc", "acct", "value")
-        with pytest.raises(macos_keychain.KeychainError, match="stdin line limit"):
+        with pytest.raises(macos_keychain.KeychainPayloadTooLarge, match="stdin line limit"):
             macos_keychain.set_password(
                 "svc", "acct", "v" * (macos_keychain.SECURITY_STDIN_LINE_LIMIT + 1)
             )

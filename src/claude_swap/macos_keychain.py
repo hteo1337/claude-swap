@@ -65,6 +65,10 @@ class KeychainError(Exception):
     """A ``security`` invocation failed for a reason other than "not found"."""
 
 
+class KeychainPayloadTooLarge(Exception):
+    """The write exceeds the stdin limit and did not reach the Keychain."""
+
+
 class KeychainTimeout(KeychainError):
     """A ``security`` invocation did not finish within its time limit."""
 
@@ -172,9 +176,9 @@ def item_exists(service: str, account: str) -> bool:
 def set_password(service: str, account: str, password: str) -> None:
     """Create or update a generic-password item (``-U``).
 
-    Sends the secret via ``security -i`` stdin. Raises :class:`KeychainError`
-    if the command exceeds the stdin limit or fails, and
-    :class:`KeychainTimeout` on a timeout.
+    Sends the secret via ``security -i`` stdin. A command exceeding the line
+    limit raises :class:`KeychainPayloadTooLarge` before starting a process.
+    Invocation failures raise :class:`KeychainError` or :class:`KeychainTimeout`.
     """
     hex_value = password.encode("utf-8").hex()
     # `-X` passes the value as hex, avoiding any escaping issues for the secret.
@@ -183,7 +187,7 @@ def set_password(service: str, account: str, password: str) -> None:
         f"-X {hex_value}\n"
     )
     if len(command.encode("utf-8")) > SECURITY_STDIN_LINE_LIMIT:
-        raise KeychainError("security add-generic-password exceeds the stdin line limit")
+        raise KeychainPayloadTooLarge("security add-generic-password exceeds the stdin line limit")
     try:
         result = spawn.run(
             [_SECURITY, "-i"],

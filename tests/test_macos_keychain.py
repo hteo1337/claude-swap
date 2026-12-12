@@ -122,7 +122,7 @@ def test_set_password_large_payload_never_spawns():
     big = "x" * macos_keychain.SECURITY_STDIN_LINE_LIMIT  # hex doubles the length
     with patch("claude_swap.macos_keychain.subprocess.run") as run:
         run.return_value = _completed(0)
-        with pytest.raises(macos_keychain.KeychainError, match="stdin line limit"):
+        with pytest.raises(macos_keychain.KeychainPayloadTooLarge, match="stdin line limit"):
             macos_keychain.set_password("svc", "acct", big)
 
     run.assert_not_called()
