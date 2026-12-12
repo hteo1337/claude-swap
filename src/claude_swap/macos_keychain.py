@@ -16,9 +16,8 @@ The read/write/delete shapes mirror Claude Code's own implementation
 
 - ``set_password`` hex-encodes the value (``-X``) and pipes the command through
   ``security -i`` (stdin) so the secret never appears in process argv (a
-  process-monitor / CrowdStrike concern). It falls back to argv only when the
-  command would overflow ``security -i``'s 4096-byte stdin line buffer, which
-  would otherwise truncate mid-argument and silently corrupt the entry.
+  process-monitor / CrowdStrike concern). If the command would overflow
+  ``security -i``'s stdin line buffer, the caller can fall back to file storage.
 - ``get_password`` uses ``find-generic-password ... -w`` and treats exit code 44
   as "not found" (returns ``None``); any *other* non-zero exit raises so callers
   can tell a genuine miss apart from a locked/denied/unavailable Keychain.
@@ -66,6 +65,10 @@ class KeychainError(Exception):
     """A ``security`` invocation failed for a reason other than "not found"."""
 
 
+class KeychainPayloadTooLarge(Exception):
+    """The write exceeds the stdin limit and did not reach the Keychain."""
+
+
 class KeychainTimeout(KeychainError):
     """A ``security`` invocation did not finish within its time limit."""
 
@@ -106,6 +109,8 @@ def _quote(value: str) -> str:
     quotes and backslash-escape any embedded ``"``/``\\`` (e.g. the active-
     credential service name contains a space).
     """
+    if "\r" in value or "\n" in value:
+        raise KeychainError("Line breaks are not allowed in security -i arguments")
     escaped = value.replace("\\", "\\\\").replace('"', '\\"')
     return f'"{escaped}"'
 
@@ -171,10 +176,9 @@ def item_exists(service: str, account: str) -> bool:
 def set_password(service: str, account: str, password: str) -> None:
     """Create or update a generic-password item (``-U``).
 
-    Prefers ``security -i`` stdin so the secret stays out of argv; falls back to
-    argv only for payloads that would overflow the stdin line buffer. Raises
-    :class:`KeychainError` on a non-zero exit and :class:`KeychainTimeout` on a
-    timeout.
+    Sends the secret via ``security -i`` stdin. A command exceeding the line
+    limit raises :class:`KeychainPayloadTooLarge` before starting a process.
+    Invocation failures raise :class:`KeychainError` or :class:`KeychainTimeout`.
     """
     hex_value = password.encode("utf-8").hex()
     # `-X` passes the value as hex, avoiding any escaping issues for the secret.
@@ -182,36 +186,23 @@ def set_password(service: str, account: str, password: str) -> None:
         f"add-generic-password -U -a {_quote(account)} -s {_quote(service)} "
         f"-X {hex_value}\n"
     )
+    if len(command.encode("utf-8")) > SECURITY_STDIN_LINE_LIMIT:
+        raise KeychainPayloadTooLarge("security add-generic-password exceeds the stdin line limit")
     try:
-        if len(command.encode("utf-8")) <= SECURITY_STDIN_LINE_LIMIT:
-            result = spawn.run(
-                [_SECURITY, "-i"],
-                input=command,
-                capture_output=True,
-                text=True,
-                timeout=_TIMEOUT,
-            )
-        else:
-            # Overflows the stdin line buffer; fall back to argv. Hex in argv is
-            # recoverable by a determined observer but defeats naive plaintext-grep
-            # rules, and the alternative — silent corruption — is strictly worse.
-            result = spawn.run(
-                [
-                    _SECURITY, "add-generic-password", "-U",
-                    "-a", account, "-s", service, "-X", hex_value,
-                ],
-                capture_output=True,
-                text=True,
-                timeout=_TIMEOUT,
-            )
-    except subprocess.TimeoutExpired as e:
+        result = spawn.run(
+            [_SECURITY, "-i"],
+            input=command,
+            capture_output=True,
+            text=True,
+            timeout=_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
         raise KeychainTimeout(
             f"security add-generic-password timed out after {_TIMEOUT}s"
-        ) from e
+        ) from None
     if result.returncode != 0:
         raise KeychainError(
-            f"security add-generic-password failed (rc={result.returncode}): "
-            f"{result.stderr.strip()}"
+            f"security add-generic-password failed (rc={result.returncode})"
         )
 
 

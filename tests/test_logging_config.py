@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import logging
+import os
+import stat
 from pathlib import Path
+
+import pytest
 
 from claude_swap.logging_config import setup_logging
 
@@ -57,3 +61,85 @@ def test_debug_adds_console_handler(tmp_path: Path):
         for handler in logger.handlers[:]:
             handler.close()
             logger.removeHandler(handler)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_new_log_and_rotated_log_are_private(tmp_path: Path):
+    log_dir = tmp_path / "logs"
+    log_file = log_dir / "claude-swap.log"
+    logger = setup_logging(log_dir)
+    handler = logger.handlers[0]
+    handler.maxBytes = 1
+    old_umask = os.umask(0)
+    try:
+        logger.info("first record")
+        logger.info("trigger rollover")
+        assert stat.S_IMODE(log_dir.stat().st_mode) == 0o700
+        for path in (log_file, log_dir / "claude-swap.log.1"):
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    finally:
+        os.umask(old_umask)
+        handler.close()
+        logger.removeHandler(handler)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_setup_tightens_existing_logs_without_emitting(tmp_path):
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    log_dir.chmod(0o755)
+    files = [log_dir / name for name in ("claude-swap.log", "claude-swap.log.1", "claude-swap.log.9")]
+    for path in files:
+        path.write_text("existing log\n", encoding="utf-8")
+        path.chmod(0o644)
+
+    logger = setup_logging(log_dir)
+    try:
+        assert stat.S_IMODE(log_dir.stat().st_mode) == 0o700
+        for path in files:
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
+            assert path.read_text(encoding="utf-8") == "existing log\n"
+    finally:
+        for handler in logger.handlers[:]:
+            handler.close()
+            logger.removeHandler(handler)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows may require symlink privileges")
+@pytest.mark.parametrize("name", [None, "claude-swap.log", "claude-swap.log.2"])
+def test_setup_refuses_log_symlinks(tmp_path, name):
+    log_dir = tmp_path / "logs"
+    target = tmp_path / "target"
+    if name is None:
+        target.mkdir()
+        target.chmod(0o755)
+        log_dir.symlink_to(target, target_is_directory=True)
+    else:
+        log_dir.mkdir()
+        target.write_text("untouched\n", encoding="utf-8")
+        target.chmod(0o644)
+        (log_dir / name).symlink_to(target)
+    mode = stat.S_IMODE(target.stat().st_mode)
+
+    with pytest.raises(OSError, match="Refusing"):
+        setup_logging(log_dir)
+
+    assert stat.S_IMODE(target.stat().st_mode) == mode
+    if name is not None:
+        assert target.read_text(encoding="utf-8") == "untouched\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows may require symlink privileges")
+def test_lazy_open_refuses_a_log_symlink_created_after_setup(tmp_path):
+    logger = setup_logging(tmp_path)
+    handler = logger.handlers[0]
+    target = tmp_path / "target"
+    target.write_text("untouched\n", encoding="utf-8")
+    (tmp_path / "claude-swap.log").symlink_to(target)
+    try:
+        with pytest.raises(OSError, match="Refusing"):
+            handler._open()
+        assert target.read_text(encoding="utf-8") == "untouched\n"
+    finally:
+        handler.close()
+        logger.removeHandler(handler)

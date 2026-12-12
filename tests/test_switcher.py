@@ -2089,7 +2089,7 @@ class TestSetupTokenHeaderProbeWiring:
             raise endpoint
 
         with patch.object(switcher, "_live_session_pids", return_value=[]), \
-             patch("claude_swap.oauth.urllib.request.urlopen", side_effect=fake_urlopen):
+             patch("claude_swap.credential_http.urlopen", side_effect=fake_urlopen):
             first = switcher._collect_usage_entries([self._info()])["3"]
             second = switcher._collect_usage_entries([self._info()])["3"]
 
@@ -2144,7 +2144,7 @@ class TestSetupTokenHeaderProbeWiring:
 
         info = (3, "setup-token-3@token.local", "", "", active, self.CREDS, "")
         with patch.object(switcher, "_live_session_pids", return_value=[]), \
-             patch("claude_swap.oauth.urllib.request.urlopen", side_effect=fake_urlopen):
+             patch("claude_swap.credential_http.urlopen", side_effect=fake_urlopen):
             first = switcher._collect_usage_entries([info])["3"]
             assert asked == [oauth.USAGE_PROBE_MODEL, "claude-fable-5-1"]
             [row] = first.last_good["scoped"]
@@ -2195,7 +2195,7 @@ class TestSetupTokenHeaderProbeWiring:
             self._probe_429({"Retry-After": "30"})
         )
         with patch.object(switcher, "_live_session_pids", return_value=[]), \
-             patch("claude_swap.oauth.urllib.request.urlopen", side_effect=fake):
+             patch("claude_swap.credential_http.urlopen", side_effect=fake):
             entry = switcher._collect_usage_entries([self._info()])["3"]
         assert urls == [oauth.USAGE_PROBE_URL]
         assert entry.last_good is None
@@ -2222,7 +2222,7 @@ class TestSetupTokenHeaderProbeWiring:
         switcher, clock, urls, fake = self._probe_switcher(rejected)
         start = clock["now"]
         with patch.object(switcher, "_live_session_pids", return_value=[]), \
-             patch("claude_swap.oauth.urllib.request.urlopen", side_effect=fake):
+             patch("claude_swap.credential_http.urlopen", side_effect=fake):
             first = switcher._collect_usage_entries([self._info()], fetch)["3"]
             assert urls == [oauth.USAGE_PROBE_URL]
             assert first.last_good["rejected"]["retry_after_s"] == 3600.0
@@ -2239,7 +2239,7 @@ class TestSetupTokenHeaderProbeWiring:
         switcher = ClaudeAccountSwitcher()
         switcher._setup_directories()
         with patch.object(switcher, "_live_session_pids", return_value=[]), \
-             patch("claude_swap.oauth.urllib.request.urlopen") as urlopen:
+             patch("claude_swap.credential_http.urlopen") as urlopen:
             entry = switcher._collect_usage_entries([self._info()])["3"]
         urlopen.assert_not_called()
         assert entry.last_good is None
@@ -2534,7 +2534,7 @@ class TestListAccountsUsage:
 
         with patch.object(switcher, "_read_credentials", return_value=active_creds), \
              patch.object(switcher, "_read_account_credentials", return_value=backup_creds), \
-             patch("claude_swap.oauth.urllib.request.urlopen", return_value=mock_response):
+             patch("claude_swap.credential_http.urlopen", return_value=mock_response):
             switcher.list_accounts()
 
         output = capsys.readouterr().out
@@ -2634,7 +2634,7 @@ class TestListAccountsUsage:
 
         with patch.object(switcher, "_read_credentials", return_value=active_creds), \
              patch.object(switcher, "_read_account_credentials", return_value=backup_creds), \
-             patch("claude_swap.oauth.urllib.request.urlopen", return_value=mock_response):
+             patch("claude_swap.credential_http.urlopen", return_value=mock_response):
             switcher.list_accounts()
 
         output = capsys.readouterr().out
@@ -16658,3 +16658,22 @@ class TestSessionProfileQuarantineRecovery:
         assert s._usage_store.entries(self._ident())["2"].token_dead()
         net.usage.assert_not_called()
         net.refresh.assert_not_called()
+
+
+@pytest.mark.parametrize("entry", ["refresh gate", "active slot"])
+def test_live_credential_read_debug_omits_exception_details(temp_home, caplog, entry):
+    import logging
+
+    switcher = ClaudeAccountSwitcher()
+    secret = "sk-ant-fake-read-error"
+    with patch.object(switcher, "_read_active_credentials", side_effect=ValueError(secret)), \
+         caplog.at_level(logging.DEBUG, logger="claude-swap"):
+        if entry == "refresh gate":
+            credentials = json.dumps({"claudeAiOauth": {"refreshToken": "fake-refresh"}})
+            assert switcher._live_login_holds(credentials) is None
+        else:
+            assert switcher._active_slot({"accounts": {"1": {}}}, ("", "")) == (None, None)
+
+    assert "live credential read failed: ValueError" in caplog.text
+    assert secret not in caplog.text
+    assert "Traceback" not in caplog.text

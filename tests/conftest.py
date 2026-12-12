@@ -546,6 +546,32 @@ def block_real_keychain(request, monkeypatch):
     yield store
 
 
+_real_set_keychain_password = _macos_keychain.set_password
+
+
+@pytest.fixture
+def keychain_stdin_writer(block_real_keychain, monkeypatch):
+    """Use the real write-size check with a fake interactive security process."""
+    import shlex
+    import subprocess
+
+    def fake_run(argv, *, input, **kwargs):
+        assert argv == ["/usr/bin/security", "-i"]
+        (
+            command, update, account_flag, account,
+            service_flag, service, value_flag, value,
+        ) = shlex.split(input)
+        assert (command, update, account_flag, service_flag, value_flag) == (
+            "add-generic-password", "-U", "-a", "-s", "-X"
+        )
+        block_real_keychain.set_password(service, account, bytes.fromhex(value).decode())
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(_macos_keychain.spawn, "run", fake_run)
+    monkeypatch.setattr(_macos_keychain, "set_password", _real_set_keychain_password)
+    return block_real_keychain
+
+
 @pytest.fixture(autouse=True)
 def block_real_oauth_profile_fetch(request, monkeypatch):
     """Safety net: no test may make a live ``/api/oauth/profile`` request.
@@ -781,12 +807,22 @@ def _unreachable_urlopen(*args, **kwargs):
     The getaddrinfo guard cannot see a loopback egress proxy (urllib then
     resolves only the proxy), so a fetch still went out: ~0.8 s each on a
     host with a proxy, the fake token on the vendor on CI. A test that needs
-    an answer patches ``urllib.request.urlopen`` itself, over this.
+    an answer patches the transport it exercises, over this guard.
     """
     raise urllib.error.URLError("network blocked under test")
 
 
+_real_opener_open = urllib.request.OpenerDirector.open
+urllib.request.OpenerDirector.open = _unreachable_urlopen
 urllib.request.urlopen = _unreachable_urlopen
+
+
+@pytest.fixture
+def loopback_http(monkeypatch):
+    """Use real urllib transport for the test's loopback servers only."""
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {})
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", _real_opener_open)
+    monkeypatch.setattr(urllib.request, "urlopen", urllib.request.build_opener().open)
 
 
 @pytest.fixture(autouse=True)
@@ -1034,3 +1070,25 @@ def _crossing_clock(reads):
         return tick
 
     return clock
+
+
+@pytest.fixture
+def registry_dist(monkeypatch, tmp_path):
+    """Provide an installed-wheel RECORD with no direct URL."""
+    from importlib import metadata
+
+    info = tmp_path / "claude_swap-1.6.0.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text("Name: claude-swap\nVersion: 1.6.0\n", encoding="utf-8")
+    (info / "RECORD").write_text(
+        f"{info.name}/METADATA,,\n{info.name}/RECORD,,\n", encoding="utf-8"
+    )
+    real_distribution = metadata.distribution
+
+    def distribution(name):
+        if name == "claude-swap":
+            return metadata.PathDistribution(info)
+        return real_distribution(name)
+
+    monkeypatch.setattr(metadata, "distribution", distribution)
+    return info

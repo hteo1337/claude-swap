@@ -367,7 +367,7 @@ def _run_list(switcher: ClaudeAccountSwitcher) -> None:
     with (
         patch.object(switcher, "_read_credentials", return_value=active_creds),
         patch.object(switcher, "_read_account_credentials", return_value=backup_creds),
-        patch("claude_swap.oauth.urllib.request.urlopen", return_value=response),
+        patch("claude_swap.credential_http.urlopen", return_value=response),
         patch("claude_swap.switcher.get_running_instances", return_value=([], [])),
     ):
         switcher.list_accounts()

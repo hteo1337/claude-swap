@@ -53,7 +53,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from claude_swap import oauth
+from claude_swap import credential_http, oauth
 from claude_swap.locking import FileLock
 from claude_swap.settings import atomic_write_json
 
@@ -138,10 +138,10 @@ def fetch_plan(access_token: str, timeout: float = 5.0) -> PlanFetch:
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with credential_http.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode())
     except Exception as e:  # noqa: BLE001 — display-only; never let it surface
-        _logger.debug("Plan fetch failed: %r", e)
+        _logger.debug("Plan fetch failed: %s", type(e).__name__)
         _kind, retry_after_s = oauth._classify_usage_error(e)
         return PlanFetch(retry_after_s=retry_after_s)
     organization = data.get("organization") if isinstance(data, dict) else None
