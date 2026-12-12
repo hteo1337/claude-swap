@@ -448,11 +448,7 @@ def _read_file(path: Path, *, strict: bool = False) -> dict:
         raw = json.loads(text if strict else text.strip() or "{}")
     except FileNotFoundError:
         if strict:
-            try:
-                path.lstat()
-            except FileNotFoundError:
-                return {}
-            raise  # An existing path with a missing referent is unreadable.
+            raise
         return {}
     except (OSError, json.JSONDecodeError, UnicodeDecodeError) as e:
         if strict:
@@ -713,20 +709,44 @@ def explicit_share_history(backup_root: Path) -> bool | None:
 
 
 def load_update_settings(backup_root: Path) -> UpdateSettings:
-    """Load update policy. Missing files use defaults. Invalid files disable updates."""
+    """Use defaults for an absent root. Require readable settings in an existing root."""
     check = UpdateSettings().check
-    for path in (settings_path(backup_root), backup_root / LOCAL_SETTINGS_FILENAME):
+    found = False
+    path = backup_root
+    try:
         try:
-            section = _read_file(path, strict=True).get("updates", {})
-            if not isinstance(section, dict):
-                raise ValueError("updates section is not an object")
-            check = section.get("check", check)
-            if not isinstance(check, bool):
-                raise ValueError("updates.check is not a boolean")
-        except (OSError, ValueError, RecursionError):
-            _logger.warning("Could not load update settings from %s; updates are disabled", path)
-            return UpdateSettings(check=False)
-    return UpdateSettings(check=check)
+            root = backup_root.lstat()
+        except FileNotFoundError:
+            return UpdateSettings()
+        if not stat.S_ISDIR(root.st_mode) or (
+            getattr(root, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise ValueError("update settings root is not a plain directory")
+
+        # Open the directory to verify read access even when its settings
+        # filenames can be looked up through search permission alone.
+        with os.scandir(backup_root):
+            for path in (settings_path(backup_root), backup_root / LOCAL_SETTINGS_FILENAME):
+                try:
+                    path.lstat()
+                except FileNotFoundError:
+                    continue
+                if not stat.S_ISREG(path.stat().st_mode):
+                    raise ValueError("update settings file is not a regular file")
+                section = _read_file(path, strict=True).get("updates", {})
+                if not isinstance(section, dict):
+                    raise ValueError("updates section is not an object")
+                check = section.get("check", check)
+                if not isinstance(check, bool):
+                    raise ValueError("updates.check is not a boolean")
+                found = True
+        path = backup_root
+        if not os.path.samestat(root, backup_root.lstat()):
+            raise ValueError("update settings root changed during read")
+    except (OSError, ValueError, RecursionError):
+        _logger.warning("Could not load update settings from %s; updates are disabled", path)
+        return UpdateSettings(check=False)
+    return UpdateSettings(check=found and check)
 
 
 def load_usage_settings(backup_root: Path) -> UsageSettings:

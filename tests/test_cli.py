@@ -1206,7 +1206,7 @@ class TestUpdateCheckSetting:
         return network, run
 
     def test_checks_by_default(self, tmp_path: Path):
-        network, run = self._run_list(tmp_path)
+        network, run = self._run_list(tmp_path / "absent")
         network.assert_called_once()
         run.assert_not_called()
 

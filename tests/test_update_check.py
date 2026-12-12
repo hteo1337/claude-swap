@@ -1099,8 +1099,13 @@ def test_invalid_settings_block_updates(tmp_path, monkeypatch, capsys, gate, bad
     else:
         path.write_bytes(content)
 
+    _assert_updates_blocked(gate, tmp_path / "legacy", tmp_path, capsys)
+
+
+def _assert_updates_blocked(gate, legacy, current, capsys):
     method = None if gate == "passive" else "uv"
-    with patch("claude_swap.paths.get_backup_root", return_value=tmp_path), \
+    with patch("claude_swap.paths.get_backup_root", return_value=current), \
+         patch("claude_swap.paths.get_legacy_backup_root", return_value=legacy), \
          patch("claude_swap.update_check._detect_install_method", return_value=method) as detect, \
          patch("claude_swap.update_check.urllib.request.urlopen") as network, \
          patch("claude_swap.update_check.subprocess.run") as run:
@@ -1115,3 +1120,38 @@ def test_invalid_settings_block_updates(tmp_path, monkeypatch, capsys, gate, bad
     detect.assert_not_called()
     network.assert_not_called()
     run.assert_not_called()
+
+
+@pytest.mark.parametrize("gate", ["passive", "upgrade"])
+@pytest.mark.parametrize("root_name", ["legacy", "current"])
+@pytest.mark.parametrize("state", ["dangling", "symlink", "regular-file", "unreadable"])
+def test_unavailable_settings_root_blocks_updates(tmp_path, monkeypatch, capsys, gate, root_name, state):
+    import os
+
+    root = tmp_path / root_name
+    if state in ("dangling", "symlink"):
+        target = tmp_path / "target"
+        if state == "symlink":
+            target.mkdir()
+            (target / "settings.json").write_text('{"updates": {"check": true}}', encoding="utf-8")
+        try:
+            root.symlink_to(target, target_is_directory=True)
+        except OSError:
+            if os.name == "nt":
+                pytest.skip("symlink creation unavailable")
+            raise
+    elif state == "regular-file":
+        root.write_text("{}", encoding="utf-8")
+    else:
+        root.mkdir()
+        (root / "settings.json").write_text("{}", encoding="utf-8")
+        real_scandir = os.scandir
+
+        def scandir(path):
+            if path == root:
+                raise PermissionError("test settings directory read denied")
+            return real_scandir(path)
+
+        monkeypatch.setattr(os, "scandir", scandir)
+
+    _assert_updates_blocked(gate, tmp_path / "legacy", tmp_path / "current", capsys)
