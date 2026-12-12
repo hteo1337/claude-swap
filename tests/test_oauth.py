@@ -376,7 +376,7 @@ class TestFetchUsage:
             result = oauth.fetch_usage("sk-test-token")
         assert result is None
 
-    def test_http_error_logs_in_debug_mode(self, capsys):
+    def test_http_error_logs_only_status_in_debug_mode(self, capsys):
         import logging
         logger = logging.getLogger("claude-swap")
         logger.setLevel(logging.DEBUG)
@@ -386,7 +386,7 @@ class TestFetchUsage:
             http_error = urllib.error.HTTPError(
                 url="https://api.anthropic.com/api/oauth/usage",
                 code=429,
-                msg="Too Many Requests",
+                msg="fake-credential-in-reason",
                 hdrs=None,
                 fp=None,
             )
@@ -397,7 +397,8 @@ class TestFetchUsage:
             assert result is None
             debug_output = capsys.readouterr().err
             assert "Usage fetch failed" in debug_output
-            assert "<HTTPError 429: 'Too Many Requests'>" in debug_output
+            assert "http-429" in debug_output
+            assert "fake-credential-in-reason" not in debug_output
         finally:
             logger.removeHandler(handler)
             logger.setLevel(logging.WARNING)
