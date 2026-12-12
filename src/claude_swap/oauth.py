@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
+from claude_swap import credential_http
 from claude_swap.printer import warning as print_warning
 
 OAUTH_BETA_HEADER = "oauth-2025-04-20"
@@ -332,7 +333,7 @@ def try_refresh_oauth_credentials(
             },
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        with credential_http.urlopen(req, timeout=timeout_s) as resp:
             resp_data = json.loads(resp.read().decode())
 
         now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
@@ -504,7 +505,7 @@ def fetch_oauth_profile(access_token: str) -> dict | None:
     }
     req = urllib.request.Request(url, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
+        with credential_http.urlopen(req, timeout=5) as resp:
             data = json.loads(resp.read().decode())
     except urllib.error.HTTPError as e:
         if e.code == 401:
@@ -518,10 +519,10 @@ def fetch_oauth_profile(access_token: str) -> dict | None:
                 "ownership; proceeding without identity (pre-fix behavior)."
             )
         else:
-            _logger.debug("OAuth profile fetch failed: %r", e)
+            _logger.debug("OAuth profile fetch failed: %s", type(e).__name__)
         return None
     except Exception as e:
-        _logger.debug("OAuth profile fetch failed: %r", e)
+        _logger.debug("OAuth profile fetch failed: %s", type(e).__name__)
         return None
     account = data.get("account") if isinstance(data, dict) else None
     if not isinstance(account, dict):
@@ -650,7 +651,7 @@ def request_usage_data(
     req = urllib.request.Request(url, headers=headers)
     outcome, resp_headers = "?", None
     try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
+        with credential_http.urlopen(req, timeout=5) as resp:
             resp_headers = resp.headers
             data = json.loads(resp.read().decode())
         outcome = "http-200"
@@ -687,12 +688,15 @@ def _log_usage_request(
     argv0 = os.path.basename(sys.argv[0]) if sys.argv else ""
     at = f" slot {slot}" if slot is not None else ""
     parts = [f"Usage request: {outcome} token {tag}{at} pid {os.getpid()} ({argv0 or '?'})"]
-    for name in ("request-id", "x-request-id", "cf-ray"):
-        if value := _log_safe(headers.get(name)):
-            parts.append(f"{name} {value}")
+    allowed = ("request-id", "x-request-id", "cf-ray")
     if outcome == "http-429":
-        if value := _log_safe(headers.get("Retry-After")):
-            parts.append(f"retry-after {value}")
+        allowed += ("retry-after",)
+    for name in allowed:
+        raw = headers.get("Retry-After" if name == "retry-after" else name)
+        # Even an allowlisted header may reflect the request credential.
+        if raw and (not access_token or access_token not in raw):
+            if value := _log_safe(raw):
+                parts.append(f"{name} {value}")
     _logger.info(" ".join(parts))
 
 
@@ -843,7 +847,7 @@ def request_usage_via_probe(access_token: str) -> dict:
     with its Retry-After.
     """
     try:
-        with urllib.request.urlopen(
+        with credential_http.urlopen(
             _probe_request(access_token, USAGE_PROBE_MODEL), timeout=10
         ) as resp:
             return parse_unified_ratelimit_headers(resp.headers)
@@ -966,7 +970,7 @@ def _probe_scoped_limit(
     access to the model, a network error) says nothing about it: None.
     """
     try:
-        with urllib.request.urlopen(
+        with credential_http.urlopen(
             _probe_request(access_token, model), timeout=10
         ) as resp:
             return _scoped_limit_from_headers(resp.headers, prefix, None, now)
@@ -981,7 +985,7 @@ def _probe_scoped_limit(
         _kind, retry_after = _classify_usage_error(e)
         return _scoped_limit_from_headers(e.headers, prefix, retry_after, now)
     except Exception as e:
-        _logger.debug("Scoped usage probe (%s) failed: %r", model, e)
+        _logger.debug("Scoped usage probe (%s) failed: %s", model, type(e).__name__)
         return None
 
 
@@ -1081,13 +1085,11 @@ def _usage_from_probe(
         kind, retry_after = _classify_usage_error(e)
         cause = kind if retry_after is None else f"{kind}, retry-after {retry_after:.0f}s"
         _logger.warning("Usage header probe failed %s: %s", context, cause)
-        _logger.debug("Usage header probe failure detail %s: %r", context, e)
         return UsageOutcome(None, error=kind, retry_after_s=retry_after)
     try:
         usage = build_usage_result(data) or {}
     except Exception as e:
         kind, _ = _classify_usage_error(e)
-        _logger.debug("Usage header probe failure detail %s: %r", context, e)
         if not (isinstance(e, _InvalidUsageResponse) and "rejected" in data):
             _logger.warning("Usage header probe failed %s: %s", context, kind)
             return UsageOutcome(None, error=kind)
@@ -1219,12 +1221,12 @@ def _classify_usage_error(e: Exception) -> tuple[str, float | None]:
 
 
 def _log_usage_failure(
-    context: str, e: Exception, kind: str, retry_after_s: float | None = None
+    context: str, kind: str, retry_after_s: float | None = None
 ) -> None:
     """One WARNING line with the cause so it lands in the default log file
-    (issue #85 was undiagnosable with failures swallowed at DEBUG); the full
-    exception repr stays at DEBUG. The line is what users paste into public
-    issues, so ``context`` must not carry the email, and the server's
+    (issue #85 was undiagnosable with failures swallowed at DEBUG). The line
+    is what users paste into public issues, so ``context`` must not carry
+    the email, and the server's
     Retry-After rides along when present (it answers the backoff-tuning
     question without a second ask)."""
     where = f" {context}" if context else ""
@@ -1239,7 +1241,6 @@ def _log_usage_failure(
         # and backoff plus the adaptive cadence are the recovery.
         cause += " (usage-endpoint budget reached; backing off)"
     _logger.warning("Usage fetch failed%s: %s", where, cause)
-    _logger.debug("Usage fetch failure detail%s: %r", where, e)
 
 
 
@@ -1252,7 +1253,6 @@ def build_usage_result(data: dict) -> dict | None:
     the whole fetch as ``bad-response`` (a refused header probe keeps its
     rejection instead, see :func:`_usage_from_probe`).
     """
-    _logger.debug("Usage API response: %s", json.dumps(data, indent=2))
 
     result = {}
 
@@ -1283,7 +1283,7 @@ def build_usage_result(data: dict) -> dict | None:
                     spend_entry["countdown"], spend_entry["clock"] = format_reset(eu["resets_at"])
                 result["spend"] = spend_entry
             except (TypeError, ValueError) as e:
-                _logger.debug("extra_usage parse failed: %r", e)
+                _logger.debug("extra_usage parse failed: %s", type(e).__name__)
 
     # Per-model weekly limits live in the newer ``limits`` array as
     # ``weekly_scoped`` entries carrying a ``scope.model.display_name`` (e.g.
@@ -1525,7 +1525,7 @@ def fetch_usage(access_token: str) -> dict | None:
         return build_usage_result(data)
     except Exception as e:
         kind, _ = _classify_usage_error(e)
-        _log_usage_failure("", e, kind)
+        _log_usage_failure("", kind)
         return None
 
 
@@ -1605,7 +1605,7 @@ def try_fetch_usage_for_account(
             or not oauth
             or not oauth.get("refreshToken")
         ):
-            _log_usage_failure(context, e, kind, retry_after)
+            _log_usage_failure(context, kind, retry_after)
             return UsageOutcome(None, error=kind, retry_after_s=retry_after)
 
         # The server refused the access token and the request came back, so
@@ -1619,7 +1619,7 @@ def try_fetch_usage_for_account(
         else:
             refresh = try_refresh_oauth_credentials(working_credentials)
         if not refresh.credentials:
-            _log_usage_failure(context, e, kind)
+            _log_usage_failure(context, kind)
             dead = refresh.error in ("invalid_grant", "no_refresh_token")
             # Deterministic kinds keep their identity here too — collapsing
             # them to "refresh-failed" would hide the ERROR_NOTES remedy
@@ -1649,11 +1649,11 @@ def try_fetch_usage_for_account(
             return UsageOutcome(build_usage_result(data))
         except Exception as retry_error:
             kind, retry_after = _classify_usage_error(retry_error)
-            _log_usage_failure(context + " after refresh", retry_error, kind, retry_after)
+            _log_usage_failure(context + " after refresh", kind, retry_after)
             return UsageOutcome(None, error=kind, retry_after_s=retry_after)
     except Exception as e:
         kind, retry_after = _classify_usage_error(e)
-        _log_usage_failure(context, e, kind, retry_after)
+        _log_usage_failure(context, kind, retry_after)
         return UsageOutcome(None, error=kind, retry_after_s=retry_after)
 
 

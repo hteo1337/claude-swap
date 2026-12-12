@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import logging
+import os
+import stat
 from pathlib import Path
+
+import pytest
 
 from claude_swap.logging_config import setup_logging
 
@@ -57,3 +61,23 @@ def test_debug_adds_console_handler(tmp_path: Path):
         for handler in logger.handlers[:]:
             handler.close()
             logger.removeHandler(handler)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_new_log_and_rotated_log_are_private(tmp_path: Path):
+    log_dir = tmp_path / "logs"
+    log_file = log_dir / "claude-swap.log"
+    logger = setup_logging(log_dir)
+    handler = logger.handlers[0]
+    handler.maxBytes = 1
+    old_umask = os.umask(0)
+    try:
+        logger.info("first record")
+        logger.info("trigger rollover")
+        assert stat.S_IMODE(log_dir.stat().st_mode) == 0o700
+        for path in (log_file, log_dir / "claude-swap.log.1"):
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    finally:
+        os.umask(old_umask)
+        handler.close()
+        logger.removeHandler(handler)

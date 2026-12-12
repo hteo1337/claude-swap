@@ -361,7 +361,7 @@ class TestFetchUsage:
         mock_response.__enter__ = lambda s: s
         mock_response.__exit__ = MagicMock(return_value=False)
 
-        with patch("claude_swap.oauth.urllib.request.urlopen", return_value=mock_response), \
+        with patch("claude_swap.credential_http.urlopen", return_value=mock_response), \
              patch("claude_swap.oauth.datetime") as mock_dt:
             mock_dt.fromisoformat = datetime.fromisoformat
             mock_dt.now.return_value = fixed_now
@@ -372,7 +372,7 @@ class TestFetchUsage:
         assert result["five_hour"]["countdown"] == "1h 0m"
 
     def test_network_error(self):
-        with patch("claude_swap.oauth.urllib.request.urlopen", side_effect=Exception("timeout")):
+        with patch("claude_swap.credential_http.urlopen", side_effect=Exception("timeout")):
             result = oauth.fetch_usage("sk-test-token")
         assert result is None
 
@@ -391,7 +391,7 @@ class TestFetchUsage:
                 fp=None,
             )
 
-            with patch("claude_swap.oauth.urllib.request.urlopen", side_effect=http_error):
+            with patch("claude_swap.credential_http.urlopen", side_effect=http_error):
                 result = oauth.fetch_usage("sk-test-token")
 
             assert result is None
@@ -408,7 +408,7 @@ class TestFetchUsage:
         mock_response.__enter__ = lambda s: s
         mock_response.__exit__ = MagicMock(return_value=False)
 
-        with patch("claude_swap.oauth.urllib.request.urlopen", return_value=mock_response):
+        with patch("claude_swap.credential_http.urlopen", return_value=mock_response):
             result = oauth.fetch_usage("sk-test-token")
         assert result is None
 
@@ -426,7 +426,7 @@ class TestFetchUsage:
         mock_response.__enter__ = lambda s: s
         mock_response.__exit__ = MagicMock(return_value=False)
 
-        with patch("claude_swap.oauth.urllib.request.urlopen", return_value=mock_response), \
+        with patch("claude_swap.credential_http.urlopen", return_value=mock_response), \
              patch("claude_swap.oauth.datetime") as mock_dt:
             mock_dt.fromisoformat = datetime.fromisoformat
             mock_dt.now.return_value = fixed_now
@@ -446,7 +446,7 @@ class TestFetchUsage:
         mock_response.read.return_value = json.dumps(response_data).encode()
         mock_response.__enter__ = lambda s: s
         mock_response.__exit__ = MagicMock(return_value=False)
-        with patch("claude_swap.oauth.urllib.request.urlopen", return_value=mock_response):
+        with patch("claude_swap.credential_http.urlopen", return_value=mock_response):
             return oauth.fetch_usage("sk-test-token")
 
     def test_extra_usage_complete(self):
@@ -546,7 +546,7 @@ class TestFetchUsage:
         mock_response.read.return_value = json.dumps(response_data).encode()
         mock_response.__enter__ = lambda s: s
         mock_response.__exit__ = MagicMock(return_value=False)
-        with patch("claude_swap.oauth.urllib.request.urlopen", return_value=mock_response), \
+        with patch("claude_swap.credential_http.urlopen", return_value=mock_response), \
              patch("claude_swap.oauth.datetime") as mock_dt:
             mock_dt.fromisoformat = datetime.fromisoformat
             mock_dt.now.return_value = fixed_now
@@ -603,7 +603,7 @@ class TestRefreshOAuthCredentials:
             seen_body.update(json.loads(req.data.decode()))
             return mock_response
 
-        with patch("claude_swap.oauth.urllib.request.urlopen", side_effect=mock_urlopen):
+        with patch("claude_swap.credential_http.urlopen", side_effect=mock_urlopen):
             refreshed = oauth.refresh_oauth_credentials(self._make_credentials())
 
         assert refreshed is not None
@@ -637,7 +637,7 @@ class TestTryRefreshOAuthCredentials:
         mock_response.__exit__ = MagicMock(return_value=False)
 
         with patch(
-            "claude_swap.oauth.urllib.request.urlopen", return_value=mock_response
+            "claude_swap.credential_http.urlopen", return_value=mock_response
         ):
             outcome = oauth.try_refresh_oauth_credentials(self._make_credentials())
 
@@ -648,26 +648,26 @@ class TestTryRefreshOAuthCredentials:
 
     def test_invalid_grant_body_on_400_is_permanent(self):
         err = self._http_error(400, b'{"error": "invalid_grant"}')
-        with patch("claude_swap.oauth.urllib.request.urlopen", side_effect=err):
+        with patch("claude_swap.credential_http.urlopen", side_effect=err):
             outcome = oauth.try_refresh_oauth_credentials(self._make_credentials())
         assert outcome.credentials is None
         assert outcome.error == "invalid_grant"
 
     def test_400_without_marker_is_transient(self):
         err = self._http_error(400, b'{"error": "temporarily_unavailable"}')
-        with patch("claude_swap.oauth.urllib.request.urlopen", side_effect=err):
+        with patch("claude_swap.credential_http.urlopen", side_effect=err):
             outcome = oauth.try_refresh_oauth_credentials(self._make_credentials())
         assert outcome.error == "transient"
 
     def test_5xx_is_transient_even_with_marker(self):
         err = self._http_error(500, b'{"error": "invalid_grant"}')
-        with patch("claude_swap.oauth.urllib.request.urlopen", side_effect=err):
+        with patch("claude_swap.credential_http.urlopen", side_effect=err):
             outcome = oauth.try_refresh_oauth_credentials(self._make_credentials())
         assert outcome.error == "transient"
 
     def test_network_error_is_transient(self):
         with patch(
-            "claude_swap.oauth.urllib.request.urlopen",
+            "claude_swap.credential_http.urlopen",
             side_effect=urllib.error.URLError("dns"),
         ):
             outcome = oauth.try_refresh_oauth_credentials(self._make_credentials())
@@ -680,7 +680,7 @@ class TestTryRefreshOAuthCredentials:
 
         creds = self._make_credentials()
         with patch(
-            "claude_swap.oauth.urllib.request.urlopen",
+            "claude_swap.credential_http.urlopen",
             side_effect=TimeoutError("timed out"),
         ), caplog.at_level(logging.WARNING, logger="claude-swap"):
             outcome = oauth.try_refresh_oauth_credentials(creds)
@@ -700,7 +700,7 @@ class TestTryRefreshOAuthCredentials:
         for code in (502, 503, 504):
             caplog.clear()
             with patch(
-                "claude_swap.oauth.urllib.request.urlopen",
+                "claude_swap.credential_http.urlopen",
                 side_effect=self._http_error(code, b"upstream error"),
             ), caplog.at_level(logging.WARNING, logger="claude-swap"):
                 outcome = oauth.try_refresh_oauth_credentials(
@@ -722,7 +722,7 @@ class TestTryRefreshOAuthCredentials:
         mock_response.__exit__ = MagicMock(return_value=False)
 
         with patch(
-            "claude_swap.oauth.urllib.request.urlopen", return_value=mock_response
+            "claude_swap.credential_http.urlopen", return_value=mock_response
         ), caplog.at_level(logging.DEBUG, logger="claude-swap"):
             outcome = oauth.try_refresh_oauth_credentials(self._make_credentials())
 
@@ -748,7 +748,7 @@ class TestTryRefreshOAuthCredentials:
             "no host given",
         ):
             with patch(
-                "claude_swap.oauth.urllib.request.urlopen",
+                "claude_swap.credential_http.urlopen",
                 side_effect=urllib.error.URLError(cause),
             ), caplog.at_level(logging.INFO, logger="claude-swap"):
                 outcome = oauth.try_refresh_oauth_credentials(
@@ -769,7 +769,7 @@ class TestTryRefreshOAuthCredentials:
         for cause in (TimeoutError("timed out"), ConnectionResetError(54, "reset")):
             caplog.clear()
             with patch(
-                "claude_swap.oauth.urllib.request.urlopen",
+                "claude_swap.credential_http.urlopen",
                 side_effect=urllib.error.URLError(cause),
             ), caplog.at_level(logging.INFO, logger="claude-swap"):
                 outcome = oauth.try_refresh_oauth_credentials(creds)
@@ -795,7 +795,7 @@ class TestTryRefreshOAuthCredentials:
         err.read = MagicMock(side_effect=http.client.IncompleteRead(b"par"))
 
         with patch(
-            "claude_swap.oauth.urllib.request.urlopen", side_effect=err
+            "claude_swap.credential_http.urlopen", side_effect=err
         ), caplog.at_level(logging.DEBUG, logger="claude-swap"):
             outcome = oauth.try_refresh_oauth_credentials(self._make_credentials())
 
@@ -823,7 +823,7 @@ class TestTryRefreshOAuthCredentials:
         with caplog.at_level(logging.DEBUG, logger="claude-swap"):
             for failure in failures:
                 with patch(
-                    "claude_swap.oauth.urllib.request.urlopen", side_effect=failure
+                    "claude_swap.credential_http.urlopen", side_effect=failure
                 ):
                     outcome = oauth.try_refresh_oauth_credentials(
                         self._make_credentials()
@@ -844,7 +844,7 @@ class TestTryRefreshOAuthCredentials:
             self._http_error(429, b"slow down"),
         ):
             with patch(
-                "claude_swap.oauth.urllib.request.urlopen", side_effect=err
+                "claude_swap.credential_http.urlopen", side_effect=err
             ), caplog.at_level(logging.WARNING, logger="claude-swap"):
                 oauth.try_refresh_oauth_credentials(self._make_credentials())
         assert not [r for r in caplog.records if r.levelno == logging.WARNING]
@@ -863,7 +863,7 @@ class TestTryRefreshOAuthCredentials:
 
     def test_wrapper_returns_none_on_failure(self):
         err = self._http_error(400, b'{"error": "invalid_grant"}')
-        with patch("claude_swap.oauth.urllib.request.urlopen", side_effect=err):
+        with patch("claude_swap.credential_http.urlopen", side_effect=err):
             assert oauth.refresh_oauth_credentials(self._make_credentials()) is None
 
 
@@ -975,7 +975,7 @@ class TestFetchUsageForAccount:
                 return usage_resp
             raise AssertionError(f"Unexpected URL: {req.full_url}")
 
-        with patch("claude_swap.oauth.urllib.request.urlopen", side_effect=mock_urlopen):
+        with patch("claude_swap.credential_http.urlopen", side_effect=mock_urlopen):
             result = oauth.fetch_usage_for_account(
                 "1", "test@example.com", credentials,
                 is_active=False,
@@ -1020,7 +1020,7 @@ class TestFetchUsageForAccount:
                 return usage_resp
             raise AssertionError(f"Unexpected URL: {req.full_url}")
 
-        with patch("claude_swap.oauth.urllib.request.urlopen", side_effect=mock_urlopen):
+        with patch("claude_swap.credential_http.urlopen", side_effect=mock_urlopen):
             result = oauth.fetch_usage_for_account(
                 "2", "test@example.com", credentials,
                 is_active=False,
@@ -1046,7 +1046,7 @@ class TestFetchUsageForAccount:
                 return usage_resp
             raise AssertionError(f"Unexpected URL: {req.full_url}")
 
-        with patch("claude_swap.oauth.urllib.request.urlopen", side_effect=mock_urlopen), \
+        with patch("claude_swap.credential_http.urlopen", side_effect=mock_urlopen), \
              patch("claude_swap.oauth.refresh_oauth_credentials") as refresh_mock:
             result = oauth.fetch_usage_for_account(
                 "1", "test@example.com", credentials,
@@ -1073,7 +1073,7 @@ class TestFetchUsageForAccount:
                 )
             raise AssertionError(f"Unexpected URL: {req.full_url}")
 
-        with patch("claude_swap.oauth.urllib.request.urlopen", side_effect=mock_urlopen):
+        with patch("claude_swap.credential_http.urlopen", side_effect=mock_urlopen):
             result = oauth.fetch_usage_for_account(
                 "1", "test@example.com", credentials,
                 is_active=False,
@@ -1113,7 +1113,7 @@ class TestFetchUsageForAccount:
                 return usage_resp
             raise AssertionError(f"Unexpected URL: {req.full_url}")
 
-        with patch("claude_swap.oauth.urllib.request.urlopen", side_effect=mock_urlopen):
+        with patch("claude_swap.credential_http.urlopen", side_effect=mock_urlopen):
             result = oauth.fetch_usage_for_account(
                 "1", "test@example.com", credentials,
                 is_active=False,
@@ -1149,7 +1149,7 @@ class TestFetchUsageForAccount:
                 )
             raise AssertionError(f"Unexpected URL: {req.full_url}")
 
-        with patch("claude_swap.oauth.urllib.request.urlopen", side_effect=mock_urlopen):
+        with patch("claude_swap.credential_http.urlopen", side_effect=mock_urlopen):
             result = oauth.fetch_usage_for_account(
                 "1", "test@example.com", credentials,
                 is_active=True,
@@ -1177,7 +1177,7 @@ class TestFetchUsageForAccount:
             raise AssertionError(f"Unexpected URL: {req.full_url}")
 
         persist_mock = MagicMock()
-        with patch("claude_swap.oauth.urllib.request.urlopen", side_effect=mock_urlopen):
+        with patch("claude_swap.credential_http.urlopen", side_effect=mock_urlopen):
             result = oauth.fetch_usage_for_account(
                 "1", "test@example.com", credentials,
                 is_active=True,
@@ -1339,7 +1339,7 @@ class TestUsageRequestLog:
     def _request(self, caplog, **urlopen):
         """Run one request: its INFO lines and what it raised."""
         raised = None
-        with patch("claude_swap.oauth.urllib.request.urlopen", **urlopen), \
+        with patch("claude_swap.credential_http.urlopen", **urlopen), \
                 caplog.at_level(logging.INFO, logger="claude-swap"):
             try:
                 oauth.request_usage_data(self.TOKEN, request_log=True, slot="7")
@@ -1385,7 +1385,7 @@ class TestUsageRequestLog:
 
     def test_default_logs_nothing(self, caplog):
         """The trace is opt-in: a plain call sends one request and logs nothing."""
-        with patch("claude_swap.oauth.urllib.request.urlopen", return_value=self._ok()), \
+        with patch("claude_swap.credential_http.urlopen", return_value=self._ok()), \
                 caplog.at_level(logging.DEBUG, logger="claude-swap"):
             assert oauth.request_usage_data(self.TOKEN) == {"ok": 1}
         assert caplog.records == []
@@ -1393,7 +1393,7 @@ class TestUsageRequestLog:
     @pytest.mark.parametrize("urlopen", [{"side_effect": HTTP(401)}, {"return_value": _ok()}])
     def test_a_failing_log_line_changes_nothing(self, urlopen):
         with patch.object(oauth._logger, "info", side_effect=RuntimeError("boom")), \
-                patch("claude_swap.oauth.urllib.request.urlopen", **urlopen):
+                patch("claude_swap.credential_http.urlopen", **urlopen):
             if "side_effect" in urlopen:
                 with pytest.raises(urllib.error.HTTPError) as raised:
                     oauth.request_usage_data(self.TOKEN, request_log=True)
@@ -1408,7 +1408,7 @@ class TestUsageRequestLog:
     def test_outcome_is_unchanged(self, caplog, code, headers, body, error, retry_after):
         """The log line leaves the 403 body for ``_classify_usage_error``, and
         ``try_fetch_usage_for_account`` passes the option and its slot on."""
-        with patch("claude_swap.oauth.urllib.request.urlopen",
+        with patch("claude_swap.credential_http.urlopen",
                    side_effect=self.HTTP(code, headers, body)), \
                 caplog.at_level(logging.INFO, logger="claude-swap"):
             outcome = oauth.try_fetch_usage_for_account(
@@ -1444,7 +1444,7 @@ class TestTryFetchUsageOutcome:
         resp.__enter__ = lambda s: s
         resp.__exit__ = MagicMock(return_value=False)
 
-        with patch("claude_swap.oauth.urllib.request.urlopen", return_value=resp):
+        with patch("claude_swap.credential_http.urlopen", return_value=resp):
             outcome = oauth.try_fetch_usage_for_account(
                 "1", "a@b.c", self._make_credentials(), is_active=False,
             )
@@ -1461,7 +1461,7 @@ class TestTryFetchUsageOutcome:
             hdrs=hdrs, fp=None,
         )
         with (
-            patch("claude_swap.oauth.urllib.request.urlopen", side_effect=err),
+            patch("claude_swap.credential_http.urlopen", side_effect=err),
             caplog.at_level(logging.WARNING, logger="claude-swap"),
         ):
             outcome = oauth.try_fetch_usage_for_account(
@@ -1495,7 +1495,7 @@ class TestTryFetchUsageOutcome:
             hdrs=hdrs, fp=None,
         )
         with (
-            patch("claude_swap.oauth.urllib.request.urlopen", side_effect=err),
+            patch("claude_swap.credential_http.urlopen", side_effect=err),
             caplog.at_level(logging.WARNING, logger="claude-swap"),
         ):
             outcome = oauth.try_fetch_usage_for_account(
@@ -1513,7 +1513,7 @@ class TestTryFetchUsageOutcome:
 
     def test_timeout_outcome(self):
         with patch(
-            "claude_swap.oauth.urllib.request.urlopen",
+            "claude_swap.credential_http.urlopen",
             side_effect=urllib.error.URLError(TimeoutError()),
         ):
             outcome = oauth.try_fetch_usage_for_account(
@@ -1668,7 +1668,7 @@ class TestSetupTokenHeaderProbe:
         return fake_urlopen, calls
 
     def _fetch(self, fake_urlopen, creds=None, header_probe=True, **kw):
-        with patch("claude_swap.oauth.urllib.request.urlopen", side_effect=fake_urlopen):
+        with patch("claude_swap.credential_http.urlopen", side_effect=fake_urlopen):
             return oauth.try_fetch_usage_for_account(
                 "3", "a@b.c", creds or self._creds(),
                 is_active=kw.pop("is_active", False),
@@ -2290,7 +2290,7 @@ class TestInvalidGrantPropagation:
             "https://api.anthropic.com/api/oauth/usage", 401, "Unauthorized",
             hdrs=None, fp=None,
         )
-        with patch("claude_swap.oauth.urllib.request.urlopen", side_effect=err), \
+        with patch("claude_swap.credential_http.urlopen", side_effect=err), \
              patch("claude_swap.oauth.try_refresh_oauth_credentials",
                    return_value=oauth.RefreshOutcome(None, "invalid_grant")):
             outcome = oauth.try_fetch_usage_for_account(
@@ -2304,7 +2304,7 @@ class TestInvalidGrantPropagation:
             "https://api.anthropic.com/api/oauth/usage", 401, "Unauthorized",
             hdrs=None, fp=None,
         )
-        with patch("claude_swap.oauth.urllib.request.urlopen", side_effect=err), \
+        with patch("claude_swap.credential_http.urlopen", side_effect=err), \
              patch("claude_swap.oauth.try_refresh_oauth_credentials",
                    return_value=oauth.RefreshOutcome(None, "transient")):
             outcome = oauth.try_fetch_usage_for_account(
@@ -2401,7 +2401,7 @@ class TestTokenAccountParsing:
         mock_response.__enter__ = lambda s: s
         mock_response.__exit__ = MagicMock(return_value=False)
         with patch(
-            "claude_swap.oauth.urllib.request.urlopen", return_value=mock_response
+            "claude_swap.credential_http.urlopen", return_value=mock_response
         ):
             return oauth.try_refresh_oauth_credentials(self._make_credentials())
 
@@ -2498,7 +2498,7 @@ class TestFetchOauthProfile:
                 "organization": {"uuid": "org-uuid"},
             })
 
-        with patch("claude_swap.oauth.urllib.request.urlopen", side_effect=mock_urlopen):
+        with patch("claude_swap.credential_http.urlopen", side_effect=mock_urlopen):
             result = oauth.fetch_oauth_profile("sk-live")
         assert result == {
             "uuid": "acc-uuid", "email": "a@b.c", "organizationUuid": "org-uuid",
@@ -2517,20 +2517,20 @@ class TestFetchOauthProfile:
                 "account": {"uuid": "acc-uuid", "email": "a@b.c"},
             })
 
-        with patch("claude_swap.oauth.urllib.request.urlopen", side_effect=mock_urlopen):
+        with patch("claude_swap.credential_http.urlopen", side_effect=mock_urlopen):
             oauth.fetch_oauth_profile("sk-live")
         assert seen["timeout"] == 5
 
     def test_network_failure_is_unresolvable_not_error(self):
         with patch(
-            "claude_swap.oauth.urllib.request.urlopen",
+            "claude_swap.credential_http.urlopen",
             side_effect=urllib.error.URLError("down"),
         ):
             assert oauth.fetch_oauth_profile("sk-live") is None
 
     def test_missing_account_object_is_unresolvable(self):
         with patch(
-            "claude_swap.oauth.urllib.request.urlopen",
+            "claude_swap.credential_http.urlopen",
             return_value=self._profile_response({"unexpected": True}),
         ):
             assert oauth.fetch_oauth_profile("sk-live") is None
@@ -2542,7 +2542,7 @@ class TestFetchOauthProfile:
 
     def test_missing_uuid_is_unresolvable(self):
         with patch(
-            "claude_swap.oauth.urllib.request.urlopen",
+            "claude_swap.credential_http.urlopen",
             return_value=self._profile_response({
                 "account": {"email": "a@b.c"},
                 "organization": {"uuid": "org-uuid"},
@@ -2552,7 +2552,7 @@ class TestFetchOauthProfile:
 
     def test_non_string_uuid_is_unresolvable(self):
         with patch(
-            "claude_swap.oauth.urllib.request.urlopen",
+            "claude_swap.credential_http.urlopen",
             return_value=self._profile_response({
                 "account": {"uuid": 12345, "email": "a@b.c"},
             }),
@@ -2561,7 +2561,7 @@ class TestFetchOauthProfile:
 
     def test_blank_uuid_is_unresolvable(self):
         with patch(
-            "claude_swap.oauth.urllib.request.urlopen",
+            "claude_swap.credential_http.urlopen",
             return_value=self._profile_response({
                 "account": {"uuid": "   ", "email": "a@b.c"},
             }),
@@ -2574,13 +2574,13 @@ class TestFetchOauthProfile:
         mock_response.__enter__ = lambda s: s
         mock_response.__exit__ = MagicMock(return_value=False)
         with patch(
-            "claude_swap.oauth.urllib.request.urlopen", return_value=mock_response,
+            "claude_swap.credential_http.urlopen", return_value=mock_response,
         ):
             assert oauth.fetch_oauth_profile("sk-live") is None
 
     def test_uuid_whitespace_normalized_at_boundary(self):
         with patch(
-            "claude_swap.oauth.urllib.request.urlopen",
+            "claude_swap.credential_http.urlopen",
             return_value=self._profile_response({
                 "account": {"uuid": "  acc-uuid  ", "email": "a@b.c"},
             }),
@@ -2591,7 +2591,7 @@ class TestFetchOauthProfile:
     def test_valid_uuid_with_missing_email_still_resolves(self):
         """email/organization are optional; uuid is the identity."""
         with patch(
-            "claude_swap.oauth.urllib.request.urlopen",
+            "claude_swap.credential_http.urlopen",
             return_value=self._profile_response({
                 "account": {"uuid": "acc-uuid"},
             }),
@@ -2601,7 +2601,7 @@ class TestFetchOauthProfile:
 
     def test_non_string_optional_fields_are_dropped_not_fatal(self):
         with patch(
-            "claude_swap.oauth.urllib.request.urlopen",
+            "claude_swap.credential_http.urlopen",
             return_value=self._profile_response({
                 "account": {"uuid": "acc-uuid", "email": {"weird": True}},
                 "organization": {"uuid": 99},
@@ -2621,7 +2621,7 @@ class TestFetchOauthProfile:
             "Unauthorized", {}, None,
         )
         with patch(
-            "claude_swap.oauth.urllib.request.urlopen", side_effect=err,
+            "claude_swap.credential_http.urlopen", side_effect=err,
         ), caplog.at_level(logging.WARNING, logger="claude-swap"):
             assert oauth.fetch_oauth_profile("sk-live") is None
         assert any(
@@ -2648,7 +2648,7 @@ class TestInvalidGrantTaxonomy:
             )
 
         monkeypatch.setattr(
-            "claude_swap.oauth.urllib.request.urlopen", raise_http
+            "claude_swap.credential_http.urlopen", raise_http
         )
         return oauth.try_refresh_oauth_credentials(creds)
 
@@ -2841,3 +2841,134 @@ class TestLoginExpiresAtIso:
     ])
     def test_anything_but_a_positive_epoch_is_unknown(self, creds):
         assert oauth.login_expires_at_iso(creds) is None
+
+
+@pytest.mark.no_oauth_profile_fake
+@pytest.mark.parametrize("endpoint", ["profile", "usage", "probe", "scoped", "plan", "refresh"])
+def test_credential_requests_stop_at_redirect(endpoint, loopback_http, monkeypatch):
+    from contextlib import ExitStack
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    from claude_swap import subscription
+
+    token = "fake-redirect-test-token"
+    refresh = "fake-redirect-test-refresh-token"
+    received = []
+    forwarded = []
+
+    class Target(BaseHTTPRequestHandler):
+        def do_GET(self):
+            forwarded.append(self.command)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        do_POST = do_GET
+
+    class Origin(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            received.append((self.headers.get("Authorization"), body))
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{target.server_port}/target")
+            self.end_headers()
+
+        do_POST = do_GET
+
+    with ExitStack() as stack:
+        target = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Target))
+        origin = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Origin))
+        for server in (target, origin):
+            thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+            thread.start()
+            stack.callback(thread.join)
+            stack.callback(server.shutdown)
+
+        # Send the real Request from each call site to the local origin.
+        request_init = urllib.request.Request.__init__
+
+        def local_request(self, url, *args, **kwargs):
+            if url.startswith("https://"):
+                url = f"http://127.0.0.1:{origin.server_port}/origin"
+            request_init(self, url, *args, **kwargs)
+
+        monkeypatch.setattr(urllib.request.Request, "__init__", local_request)
+        if endpoint == "profile":
+            assert oauth.fetch_oauth_profile(token) is None
+        elif endpoint == "usage":
+            with pytest.raises(urllib.error.HTTPError) as raised:
+                oauth.request_usage_data(token)
+            assert raised.value.code == 302
+        elif endpoint == "probe":
+            with pytest.raises(urllib.error.HTTPError) as raised:
+                oauth.request_usage_via_probe(token)
+            assert raised.value.code == 302
+        elif endpoint == "scoped":
+            assert oauth._probe_scoped_limit(token, "model", "prefix", datetime.now(timezone.utc)) is None
+        elif endpoint == "plan":
+            assert subscription.fetch_plan(token).plan is None
+        else:
+            credentials = json.dumps({"claudeAiOauth": {"refreshToken": refresh}})
+            assert oauth.try_refresh_oauth_credentials(credentials).error == "transient"
+
+    assert len(received) == 1
+    authorization, body = received[0]
+    if endpoint == "refresh":
+        assert json.loads(body)["refresh_token"] == refresh
+    else:
+        assert authorization == f"Bearer {token}"
+    assert forwarded == []
+
+
+@pytest.mark.no_oauth_profile_fake
+@pytest.mark.parametrize("endpoint", ["profile", "usage", "probe", "scoped", "plan"])
+def test_debug_does_not_log_credential_echoed_by_exception(endpoint, caplog, monkeypatch):
+    from claude_swap import subscription
+
+    token = "fake-exception-echo"
+    failure = UnicodeDecodeError("utf-8", token.encode() + b"\xff", 0, len(token), "test")
+    # Patch the underlying urllib seams so this also exercises error handling
+    # when the transport permits redirects.
+    def fail(*args, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail)
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", fail)
+    with caplog.at_level(logging.DEBUG, logger="claude-swap"):
+        if endpoint == "profile":
+            assert oauth.fetch_oauth_profile(token) is None
+        elif endpoint == "usage":
+            assert oauth.fetch_usage(token) is None
+        elif endpoint == "probe":
+            assert oauth._usage_from_probe(token, "account 1").usage is None
+        elif endpoint == "scoped":
+            assert oauth._probe_scoped_limit(token, "model", "prefix", datetime.now(timezone.utc)) is None
+        else:
+            assert subscription.fetch_plan(token).plan is None
+
+    assert "failed" in caplog.text
+    assert token not in caplog.text
+
+
+def test_usage_body_is_not_logged_in_debug_mode(caplog):
+    echo = "fake-response-body-echo"
+    data = {"five_hour": {"utilization": 12}, "unrecognized": echo}
+    with caplog.at_level(logging.DEBUG, logger="claude-swap"):
+        assert oauth.build_usage_result(data)["five_hour"]["pct"] == 12
+    assert echo not in caplog.text
+
+
+def test_usage_request_log_allows_only_selected_headers(caplog):
+    token = "fake-header-echo"
+    headers = {
+        "request-id": "req_visible",
+        "x-request-id": token,
+        "Set-Cookie": "fake-cookie-echo",
+        "Location": "https://example.invalid/fake-location-echo",
+    }
+    with caplog.at_level(logging.DEBUG, logger="claude-swap"):
+        oauth._log_usage_request(token, "http-302", headers, None)
+    assert "request-id req_visible" in caplog.text
+    for secret in (token, "fake-cookie-echo", "fake-location-echo"):
+        assert secret not in caplog.text

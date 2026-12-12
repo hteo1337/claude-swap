@@ -106,7 +106,7 @@ class TestFetchPlan:
                 "uuid": "o",
             },
         }
-        with patch("urllib.request.urlopen", return_value=_response(payload)):
+        with patch("claude_swap.credential_http.urlopen", return_value=_response(payload)):
             result = subscription.fetch_plan("tok")
         assert result.plan == TEAM
         assert (result.account_uuid, result.organization_uuid) == ("u", "o")
@@ -119,17 +119,17 @@ class TestFetchPlan:
                 "plan_display_name": "Ultra",
             }
         }
-        with patch("urllib.request.urlopen", return_value=_response(payload)):
+        with patch("claude_swap.credential_http.urlopen", return_value=_response(payload)):
             assert subscription.fetch_plan("tok").plan == ULTRA
 
     def test_no_tier_is_no_answer(self):
         payload = {"organization": {"billing_type": "stripe_subscription"}}
-        with patch("urllib.request.urlopen", return_value=_response(payload)):
+        with patch("claude_swap.credential_http.urlopen", return_value=_response(payload)):
             assert subscription.fetch_plan("tok").plan is None
 
     def test_empty_tier_is_no_answer(self):
         payload = {"organization": {"rate_limit_tier": ""}}
-        with patch("urllib.request.urlopen", return_value=_response(payload)):
+        with patch("claude_swap.credential_http.urlopen", return_value=_response(payload)):
             assert subscription.fetch_plan("tok").plan is None
 
     def test_non_string_fields_are_dropped_not_kept(self):
@@ -141,7 +141,7 @@ class TestFetchPlan:
                 "plan_display_name": "",
             }
         }
-        with patch("urllib.request.urlopen", return_value=_response(payload)):
+        with patch("claude_swap.credential_http.urlopen", return_value=_response(payload)):
             assert subscription.fetch_plan("tok").plan == {
                 "tier": "default_claude_ai",
                 "planDisplayName": None,
@@ -156,14 +156,14 @@ class TestFetchPlan:
         ],
     )
     def test_any_transport_failure_is_none(self, error):
-        with patch("urllib.request.urlopen", side_effect=error):
+        with patch("claude_swap.credential_http.urlopen", side_effect=error):
             assert subscription.fetch_plan("tok").plan is None
 
     def test_retry_after_is_carried_out_of_a_429(self):
         error = urllib.error.HTTPError(
             "u", 429, "Too Many", {"Retry-After": "3600"}, None
         )
-        with patch("urllib.request.urlopen", side_effect=error):
+        with patch("claude_swap.credential_http.urlopen", side_effect=error):
             result = subscription.fetch_plan("tok")
         assert result.plan is None
         assert result.retry_after_s == 3600.0
@@ -172,12 +172,12 @@ class TestFetchPlan:
         body = io.BytesIO(b"not json")
         body.__enter__ = lambda self=body: self  # type: ignore[attr-defined]
         body.__exit__ = lambda *a: None  # type: ignore[attr-defined]
-        with patch("urllib.request.urlopen", return_value=body):
+        with patch("claude_swap.credential_http.urlopen", return_value=body):
             assert subscription.fetch_plan("tok").plan is None
 
     def test_non_dict_organization_is_none(self):
         with patch(
-            "urllib.request.urlopen", return_value=_response({"organization": []})
+            "claude_swap.credential_http.urlopen", return_value=_response({"organization": []})
         ):
             assert subscription.fetch_plan("tok").plan is None
 

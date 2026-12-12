@@ -781,12 +781,22 @@ def _unreachable_urlopen(*args, **kwargs):
     The getaddrinfo guard cannot see a loopback egress proxy (urllib then
     resolves only the proxy), so a fetch still went out: ~0.8 s each on a
     host with a proxy, the fake token on the vendor on CI. A test that needs
-    an answer patches ``urllib.request.urlopen`` itself, over this.
+    an answer patches the transport it exercises, over this guard.
     """
     raise urllib.error.URLError("network blocked under test")
 
 
+_real_opener_open = urllib.request.OpenerDirector.open
+urllib.request.OpenerDirector.open = _unreachable_urlopen
 urllib.request.urlopen = _unreachable_urlopen
+
+
+@pytest.fixture
+def loopback_http(monkeypatch):
+    """Use real urllib transport for the test's loopback servers only."""
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {})
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", _real_opener_open)
+    monkeypatch.setattr(urllib.request, "urlopen", urllib.request.build_opener().open)
 
 
 @pytest.fixture(autouse=True)

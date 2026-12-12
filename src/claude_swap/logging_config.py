@@ -1,6 +1,7 @@
 """Logging configuration for Claude Swap."""
 
 import logging
+import os
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -16,8 +17,14 @@ class _LazyDirRotatingFileHandler(RotatingFileHandler):
     """
 
     def _open(self):  # type: ignore[override]
-        Path(self.baseFilename).parent.mkdir(parents=True, exist_ok=True)
-        return super()._open()
+        Path(self.baseFilename).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return self._builtin_open(
+            self.baseFilename,
+            self.mode,
+            encoding=self.encoding,
+            errors=self.errors,
+            opener=lambda path, flags: os.open(path, flags, 0o600),
+        )
 
 
 def setup_logging(log_dir: Path, debug: bool = False) -> logging.Logger:
