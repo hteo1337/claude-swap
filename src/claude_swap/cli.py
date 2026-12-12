@@ -2538,8 +2538,8 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
             "'menubar' or 'menubar --install-service'"
         )
 
-    # Self-upgrade runs before switcher init so we don't touch config/keychain
-    # just to upgrade the tool itself.
+    # Self-upgrade runs before switcher init. It reads the update policy
+    # without migrating account data or touching the Keychain.
     if args.upgrade:
         from claude_swap.update_check import run_self_upgrade
 

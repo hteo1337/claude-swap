@@ -1047,3 +1047,71 @@ def test_false_update_setting_refuses_explicit_upgrade(tmp_path, capsys, install
     network.assert_not_called()
     run.assert_not_called()
     assert "disabled by updates.check" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("current_enabled", [None, True])
+def test_passive_check_honors_legacy_opt_out(tmp_path, current_enabled):
+    from claude_swap.settings import set_setting
+
+    legacy = tmp_path / "legacy"
+    current = tmp_path / "current"
+    set_setting(legacy, "updates.check", "false")
+    if current_enabled:
+        set_setting(current, "updates.check", "true")
+
+    with patch("claude_swap.paths.get_backup_root", return_value=current), \
+         patch("claude_swap.paths.get_legacy_backup_root", return_value=legacy), \
+         patch("claude_swap.update_check._detect_install_method", return_value=None), \
+         patch("claude_swap.update_check.urllib.request.urlopen") as network, \
+         patch("claude_swap.update_check.subprocess.run") as run:
+        network.return_value = _make_pypi_response("9.0.0")
+        assert check_for_update("0.3.2") is None
+
+    network.assert_not_called()
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("gate", ["passive", "upgrade"])
+@pytest.mark.parametrize("bad_file, content", [
+    ("settings.json", b"{"),
+    ("settings.json", b""),
+    ("settings.json", b"[]"),
+    ("settings.json", b'{"updates": null}'),
+    ("settings.local.json", b'{"updates": {"check": "false"}}'),
+    ("settings.local.json", b"\xff"),
+    ("settings.local.json", None),
+])
+def test_invalid_settings_block_updates(tmp_path, monkeypatch, capsys, gate, bad_file, content):
+    from pathlib import Path
+
+    (tmp_path / "settings.json").write_text('{"updates": {"check": true}}', encoding="utf-8")
+    (tmp_path / "settings.local.json").write_text('{"ui": {}}', encoding="utf-8")
+    path = tmp_path / bad_file
+    if content is None:
+        real_read_text = Path.read_text
+
+        def read_text(self, *args, **kwargs):
+            if self == path:
+                raise PermissionError("test settings read denied")
+            return real_read_text(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", read_text)
+    else:
+        path.write_bytes(content)
+
+    method = None if gate == "passive" else "uv"
+    with patch("claude_swap.paths.get_backup_root", return_value=tmp_path), \
+         patch("claude_swap.update_check._detect_install_method", return_value=method) as detect, \
+         patch("claude_swap.update_check.urllib.request.urlopen") as network, \
+         patch("claude_swap.update_check.subprocess.run") as run:
+        network.return_value = _make_pypi_response("9.0.0")
+        run.return_value.returncode = 9
+        if gate == "passive":
+            assert check_for_update("0.3.2") is None
+        else:
+            assert run_self_upgrade("0.3.2") == 1
+            assert "disabled by updates.check" in capsys.readouterr().err
+
+    detect.assert_not_called()
+    network.assert_not_called()
+    run.assert_not_called()

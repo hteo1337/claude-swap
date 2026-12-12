@@ -442,15 +442,26 @@ def _read_raw(path: Path) -> dict:
     return _overlay(_read_file(path), _read_file(path.with_name(LOCAL_SETTINGS_FILENAME)))
 
 
-def _read_file(path: Path) -> dict:
+def _read_file(path: Path, *, strict: bool = False) -> dict:
     try:
-        raw = json.loads(path.read_text(encoding="utf-8").strip() or "{}")
+        text = path.read_text(encoding="utf-8")
+        raw = json.loads(text if strict else text.strip() or "{}")
     except FileNotFoundError:
+        if strict:
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                return {}
+            raise  # An existing path with a missing referent is unreadable.
         return {}
     except (OSError, json.JSONDecodeError, UnicodeDecodeError) as e:
+        if strict:
+            raise
         _logger.warning("Could not read %s (%s); using defaults", path, e)
         return {}
     if not isinstance(raw, dict):
+        if strict:
+            raise ValueError("settings file is not a JSON object")
         _logger.warning("%s is not a JSON object; using defaults", path)
         return {}
     return raw
@@ -702,19 +713,19 @@ def explicit_share_history(backup_root: Path) -> bool | None:
 
 
 def load_update_settings(backup_root: Path) -> UpdateSettings:
-    """Load the updates section; missing/corrupt file or non-boolean → default."""
-    raw = _read_raw(settings_path(backup_root))
-    section = raw.get("updates")
-    default = UpdateSettings()
-    if not isinstance(section, dict):
-        return default
-    check = section.get("check", default.check)
-    if not isinstance(check, bool):
-        _logger.warning(
-            "settings.json: updates.check %r is not true or false; using %r",
-            check, default.check,
-        )
-        return default
+    """Load update policy. Missing files use defaults. Invalid files disable updates."""
+    check = UpdateSettings().check
+    for path in (settings_path(backup_root), backup_root / LOCAL_SETTINGS_FILENAME):
+        try:
+            section = _read_file(path, strict=True).get("updates", {})
+            if not isinstance(section, dict):
+                raise ValueError("updates section is not an object")
+            check = section.get("check", check)
+            if not isinstance(check, bool):
+                raise ValueError("updates.check is not a boolean")
+        except (OSError, ValueError, RecursionError):
+            _logger.warning("Could not load update settings from %s; updates are disabled", path)
+            return UpdateSettings(check=False)
     return UpdateSettings(check=check)
 
 

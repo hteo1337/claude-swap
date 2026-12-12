@@ -269,10 +269,23 @@ def held_back_release_notice(current_version: str) -> str | None:
     return "\n".join(lines)
 
 
+def _updates_allowed() -> bool:
+    """Honor both roots without migrating credential data during an upgrade.
+
+    On Linux/WSL the legacy directory can still hold the user's settings.
+    Read it first so a move to the current root between reads cannot hide it.
+    """
+    legacy = paths.get_legacy_backup_root()
+    current = paths.get_backup_root()
+    return load_update_settings(legacy).check and (
+        current == legacy or load_update_settings(current).check
+    )
+
+
 def check_for_update(current_version: str) -> str | None:
     """Return a notification string if a newer version exists, else None."""
     try:
-        if not _install_origin()[0] or not load_update_settings(paths.get_backup_root()).check:
+        if not _install_origin()[0] or not _updates_allowed():
             return None
         method = _detect_install_method()
         cached_data = read_cache(CACHE_PATH, CACHE_TTL)
@@ -476,8 +489,11 @@ def run_self_upgrade(current_version: str | None = None) -> int:
     """
     from claude_swap.printer import accent, error, warning
 
-    if not load_update_settings(paths.get_backup_root()).check:
-        error("Updates are disabled by updates.check. Enable it before running `cswap upgrade`.")
+    if not _updates_allowed():
+        error(
+            "Updates are disabled by updates.check or invalid settings. "
+            "Check your settings before running `cswap upgrade`."
+        )
         return 1
     registry, vcs_info = _install_origin()
     if not registry:
