@@ -12,7 +12,9 @@ import urllib.request
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from claude_swap import paths
 from claude_swap.cache import CACHE_DIR, MISSING, read_cache, write_cache
+from claude_swap.settings import load_update_settings
 
 CACHE_PATH = CACHE_DIR / "update_check.json"
 CACHE_TTL = 24 * 3600  # A successful lookup is kept for a day.
@@ -269,6 +271,8 @@ def held_back_release_notice(current_version: str) -> str | None:
 def check_for_update(current_version: str) -> str | None:
     """Return a notification string if a newer version exists, else None."""
     try:
+        if not load_update_settings(paths.get_backup_root()).check or _vcs_info() is not None:
+            return None
         method = _detect_install_method()
         cached_data = read_cache(CACHE_PATH, CACHE_TTL)
         if cached_data is None:
@@ -325,7 +329,7 @@ def _installed_version_on_disk() -> str | None:
     )
     try:
         result = subprocess.run(
-            [sys.executable, "-c", code],
+            [sys.executable, "-P", "-c", code],
             capture_output=True,
             text=True,
             timeout=10,
@@ -345,18 +349,24 @@ def install_identity() -> dict:
     differ only here — anyone installed from a branch, for instance — so a
     "did the build change?" question compares both.
     """
-    from importlib import metadata
-
     from claude_swap import __version__
 
-    source = None
+    vcs_info = _vcs_info()
+    return {"version": __version__, "source": (vcs_info or {}).get("commit_id") or None}
+
+
+def _vcs_info() -> dict | None:
+    from importlib import metadata
+
     try:
         raw = metadata.distribution("claude-swap").read_text("direct_url.json")
-        if raw:
-            source = (json.loads(raw).get("vcs_info") or {}).get("commit_id") or None
-    except (OSError, ImportError, ValueError, AttributeError, TypeError):
-        source = None  # no metadata, or not the shape pip/uv write: not a git install
-    return {"version": __version__, "source": source}
+        direct_url = json.loads(raw) if raw else None
+    except (OSError, ImportError, ValueError):
+        return None
+    if isinstance(direct_url, dict) and "vcs_info" in direct_url:
+        info = direct_url["vcs_info"]
+        return info if isinstance(info, dict) else {}
+    return None
 
 
 def describe_identity(identity: dict | None) -> str:
@@ -381,7 +391,7 @@ def _installed_identity_on_disk() -> dict | None:
     )
     try:
         result = subprocess.run(
-            [sys.executable, "-c", code],
+            [sys.executable, "-P", "-c", code],
             capture_output=True,
             text=True,
             timeout=10,
@@ -434,6 +444,10 @@ def run_self_upgrade(current_version: str | None = None) -> int:
     the cooldown hides, since uv itself only reports "Nothing to upgrade".
     """
     from claude_swap.printer import accent, error, warning
+
+    if _vcs_info() is not None:
+        error("This install is pinned to a VCS source. Run `qsw claude upgrade` to update.")
+        return 1
 
     if current_version is None:
         from claude_swap import __version__

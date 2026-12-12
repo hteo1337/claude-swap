@@ -1193,24 +1193,27 @@ class TestCLI:
 class TestUpdateCheckSetting:
     """The passive update hint honours `updates.check` in settings.json."""
 
-    def _run_list(self, backup_root: Path) -> MagicMock:
-        check = MagicMock(return_value=None)
+    def _run_list(self, backup_root: Path):
         with patch("claude_swap.cli.ClaudeAccountSwitcher"), \
              patch("claude_swap.paths.get_backup_root", return_value=backup_root), \
              patch.object(sys, "argv", ["claude-swap", "--list"]), \
              patch("os.geteuid", return_value=1000, create=True), \
-             patch("claude_swap.update_check.check_for_update", check):
+             patch("claude_swap.update_check._detect_install_method", return_value=None), \
+             patch("claude_swap.update_check.urllib.request.urlopen") as network, \
+             patch("claude_swap.update_check.subprocess.run") as run:
             cli.main()
-        return check
+        return network, run
 
     def test_checks_by_default(self, tmp_path: Path):
-        self._run_list(tmp_path).assert_called_once_with(__version__)
+        network, run = self._run_list(tmp_path)
+        network.assert_called_once()
+        run.assert_not_called()
 
     def test_setting_false_skips_the_check(self, tmp_path: Path):
-        from claude_swap.settings import set_setting
-
         set_setting(tmp_path, "updates.check", "false")
-        self._run_list(tmp_path).assert_not_called()
+        network, run = self._run_list(tmp_path)
+        network.assert_not_called()
+        run.assert_not_called()
 
 
 class TestCLICommands:

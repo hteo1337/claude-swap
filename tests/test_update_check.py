@@ -936,3 +936,45 @@ class TestUpgradeRestartsARunningMenuBar:
         out = capsys.readouterr().out
         assert "claude-swap upgraded: 0.27.2 -> 0.28.0" in out
         assert "Menu bar restarted" in out
+
+
+@pytest.mark.parametrize("vcs_info", [{"vcs": "git", "commit_id": "2620efd5"}, {}])
+def test_vcs_install_skips_passive_update_and_refuses_upgrade(vcs_info, capsys):
+    direct = json.dumps({"url": "https://example.invalid/fork.git", "vcs_info": vcs_info})
+    with patch("importlib.metadata.distribution", return_value=_Dist(direct)), \
+         patch("claude_swap.update_check._detect_install_method", return_value="uv") as detect, \
+         patch("claude_swap.update_check.urllib.request.urlopen") as network, \
+         patch("claude_swap.update_check.subprocess.run") as run:
+        assert check_for_update("0.3.2") is None
+        assert capsys.readouterr() == ("", "")
+        assert run_self_upgrade("0.3.2") == 1
+
+    detect.assert_not_called()
+    network.assert_not_called()
+    run.assert_not_called()
+    assert "qsw claude upgrade" in capsys.readouterr().err
+
+
+def test_false_update_setting_skips_network_for_direct_call(tmp_path):
+    from claude_swap.settings import set_setting
+
+    set_setting(tmp_path, "updates.check", "false")
+    with patch("claude_swap.paths.get_backup_root", return_value=tmp_path), \
+         patch("claude_swap.update_check._detect_install_method", return_value="uv") as detect, \
+         patch("claude_swap.update_check.urllib.request.urlopen") as network, \
+         patch("claude_swap.update_check.subprocess.run") as run:
+        assert check_for_update("0.3.2") is None
+
+    detect.assert_not_called()
+    network.assert_not_called()
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("probe", ["_installed_version_on_disk", "_installed_identity_on_disk"])
+def test_upgrade_metadata_probe_runs_with_safe_path(probe):
+    from claude_swap import update_check
+
+    with patch("claude_swap.update_check.subprocess.run") as run:
+        run.return_value.stdout = '{"version": "1.6.0", "source": null}'
+        assert getattr(update_check, probe)() is not None
+    assert run.call_args.args[0][:3] == [update_check.sys.executable, "-P", "-c"]
