@@ -16658,3 +16658,22 @@ class TestSessionProfileQuarantineRecovery:
         assert s._usage_store.entries(self._ident())["2"].token_dead()
         net.usage.assert_not_called()
         net.refresh.assert_not_called()
+
+
+@pytest.mark.parametrize("entry", ["refresh gate", "active slot"])
+def test_live_credential_read_debug_omits_exception_details(temp_home, caplog, entry):
+    import logging
+
+    switcher = ClaudeAccountSwitcher()
+    secret = "sk-ant-fake-read-error"
+    with patch.object(switcher, "_read_active_credentials", side_effect=ValueError(secret)), \
+         caplog.at_level(logging.DEBUG, logger="claude-swap"):
+        if entry == "refresh gate":
+            credentials = json.dumps({"claudeAiOauth": {"refreshToken": "fake-refresh"}})
+            assert switcher._live_login_holds(credentials) is None
+        else:
+            assert switcher._active_slot({"accounts": {"1": {}}}, ("", "")) == (None, None)
+
+    assert "live credential read failed: ValueError" in caplog.text
+    assert secret not in caplog.text
+    assert "Traceback" not in caplog.text

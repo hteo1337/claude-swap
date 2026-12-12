@@ -20,6 +20,9 @@ from claude_swap.update_check import (
 )
 
 
+pytestmark = pytest.mark.usefixtures("registry_dist")
+
+
 def _make_pypi_response(version: str) -> MagicMock:
     data = json.dumps({"info": {"version": version}}).encode()
     mock_resp = MagicMock()
@@ -818,8 +821,7 @@ class _Dist:
         self._direct_url = direct_url
 
     def read_text(self, name):
-        assert name == "direct_url.json"
-        return self._direct_url
+        return self._direct_url if name == "direct_url.json" else None
 
 
 class TestInstallIdentity:
@@ -978,3 +980,70 @@ def test_upgrade_metadata_probe_runs_with_safe_path(probe):
         run.return_value.stdout = '{"version": "1.6.0", "source": null}'
         assert getattr(update_check, probe)() is not None
     assert run.call_args.args[0][:3] == [update_check.sys.executable, "-P", "-c"]
+
+
+@pytest.mark.parametrize("origin", [
+    "missing-distribution", "missing-record", "deleted-direct-url", "unreadable",
+    "suppressed-permission-error",
+    "directory", "empty", "malformed", "unexpected", "local-wheel",
+])
+def test_unconfirmed_origin_refuses_update(registry_dist, origin, capsys):
+    from importlib import metadata
+
+    direct = registry_dist / "direct_url.json"
+    if origin == "missing-record":
+        (registry_dist / "RECORD").unlink()
+    elif origin == "deleted-direct-url":
+        with (registry_dist / "RECORD").open("a", encoding="utf-8") as record:
+            record.write(f"{registry_dist.name}/direct_url.json,,\n")
+    elif origin == "directory":
+        direct.mkdir()
+    elif origin == "suppressed-permission-error":
+        direct.touch()
+    elif origin in ("empty", "malformed", "unexpected", "local-wheel"):
+        direct.write_text({
+            "empty": "", "malformed": "{", "unexpected": "[]",
+            "local-wheel": '{"url": "file:///local.whl", "archive_info": {}}',
+        }[origin], encoding="utf-8")
+
+    class Distribution(metadata.PathDistribution):
+        def read_text(self, filename):
+            if filename == "direct_url.json":
+                if origin == "unreadable":
+                    raise PermissionError
+                if origin == "suppressed-permission-error":
+                    return None  # PathDistribution suppresses PermissionError.
+            return super().read_text(filename)
+
+    dist = Distribution(registry_dist)
+    with patch("importlib.metadata.distribution", return_value=dist) as distribution, \
+         patch("claude_swap.update_check._detect_install_method", return_value="uv") as detect, \
+         patch("claude_swap.update_check.urllib.request.urlopen") as network, \
+         patch("claude_swap.update_check.subprocess.run") as run:
+        if origin == "missing-distribution":
+            distribution.side_effect = metadata.PackageNotFoundError("claude-swap")
+        assert check_for_update("0.3.2") is None
+        assert capsys.readouterr() == ("", "")
+        assert run_self_upgrade("0.3.2") == 1
+
+    detect.assert_not_called()
+    network.assert_not_called()
+    run.assert_not_called()
+    assert "Registry install could not be verified" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("installer", ["uv", "pipx"])
+def test_false_update_setting_refuses_explicit_upgrade(tmp_path, capsys, installer):
+    from claude_swap.settings import set_setting
+
+    set_setting(tmp_path, "updates.check", "false")
+    with patch("claude_swap.paths.get_backup_root", return_value=tmp_path), \
+         patch("claude_swap.update_check._detect_install_method", return_value=installer) as detect, \
+         patch("claude_swap.update_check.urllib.request.urlopen") as network, \
+         patch("claude_swap.update_check.subprocess.run") as run:
+        assert run_self_upgrade("0.3.2") == 1
+
+    detect.assert_not_called()
+    network.assert_not_called()
+    run.assert_not_called()
+    assert "disabled by updates.check" in capsys.readouterr().err

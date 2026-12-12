@@ -1190,6 +1190,7 @@ class TestCLI:
         assert "starts at login: yes" in capsys.readouterr().out
 
 
+@pytest.mark.usefixtures("registry_dist")
 class TestUpdateCheckSetting:
     """The passive update hint honours `updates.check` in settings.json."""
 

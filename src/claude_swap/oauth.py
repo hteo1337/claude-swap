@@ -668,35 +668,25 @@ def request_usage_data(
                 pass
 
 
-def _log_safe(value) -> str:
-    """A server-controlled header value made safe for one log line: ASCII only
-    (a folded header can carry CR/LF and would forge a line), what an id or a
-    number needs, capped."""
-    keep = (c for c in str(value or "") if c.isascii() and (c.isalnum() or c in " ._:-"))
-    return "".join(keep)[:64].strip()
-
-
 def _log_usage_request(
     access_token: str, outcome: str, headers, slot: str | None
 ) -> None:
     """One INFO line per usage request, success or not, so a block can be
     traced to the token, slot and process that spent the budget. The token
     appears only as a 12-hex sha256 prefix of the access token; no email, so
-    the line is paste-safe. No body is read: a 429 adds its Retry-After only."""
+    the line is paste-safe. Logs only numeric Retry-After and known quota statuses."""
     headers = headers or {}
     tag = hashlib.sha256(access_token.encode()).hexdigest()[:12]
     argv0 = os.path.basename(sys.argv[0]) if sys.argv else ""
     at = f" slot {slot}" if slot is not None else ""
     parts = [f"Usage request: {outcome} token {tag}{at} pid {os.getpid()} ({argv0 or '?'})"]
-    allowed = ("request-id", "x-request-id", "cf-ray")
     if outcome == "http-429":
-        allowed += ("retry-after",)
-    for name in allowed:
-        raw = headers.get("Retry-After" if name == "retry-after" else name)
-        # Even an allowlisted header may reflect the request credential.
-        if raw and (not access_token or access_token not in raw):
-            if value := _log_safe(raw):
-                parts.append(f"{name} {value}")
+        retry = headers.get("Retry-After", "").strip()
+        if 0 < len(retry) <= 16 and retry.isascii() and retry.isdecimal():
+            parts.append(f"retry-after {retry}")
+    status = headers.get("anthropic-ratelimit-unified-status")
+    if status in ("allowed", "allowed_warning", "rejected"):
+        parts.append(f"anthropic-ratelimit-unified-status {status}")
     _logger.info(" ".join(parts))
 
 

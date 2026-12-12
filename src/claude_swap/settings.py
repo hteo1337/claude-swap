@@ -116,9 +116,8 @@ class RunSettings:
 
 @dataclass(frozen=True)
 class UpdateSettings:
-    """Update notification (``updates`` section). ``check`` turns the daily
-    PyPI lookup behind the "newer version available" hint on or off;
-    ``cswap upgrade`` works either way."""
+    """Update policy (``updates`` section). ``check`` enables the daily update
+    hint and permits ``cswap upgrade`` for registry installs."""
 
     check: bool = True
 
@@ -140,7 +139,7 @@ class UsageSettings:
     ``header_probe`` on.
 
     ``request_log``: log one INFO line per usage endpoint request (outcome,
-    slot, a token tag, process, request and cf-ray ids) so a 429 can be traced
+    slot, a token tag, process, and safe quota headers) so a 429 can be traced
     to what sent it. Off by default; it adds no request.
     """
 
@@ -260,7 +259,7 @@ SETTING_SPECS: dict[str, SettingSpec] = {
         ),
         SettingSpec(
             "updates", "check", "check", "bool",
-            help="Check PyPI once a day and print a hint when a newer release exists",
+            help="Enable the daily PyPI update hint and allow cswap upgrade",
         ),
         SettingSpec(
             "usage", "headerProbe", "header_probe", "bool",
@@ -272,7 +271,7 @@ SETTING_SPECS: dict[str, SettingSpec] = {
         ),
         SettingSpec(
             "usage", "requestLog", "request_log", "bool",
-            help="Log one line per usage request (slot, token tag, request id, cf-ray) to trace a 429 (opt-in)",
+            help="Log one line per usage request (slot, token tag, quota status) to trace a 429 (opt-in)",
         ),
     )
 }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import os
 import re
@@ -271,7 +272,7 @@ def held_back_release_notice(current_version: str) -> str | None:
 def check_for_update(current_version: str) -> str | None:
     """Return a notification string if a newer version exists, else None."""
     try:
-        if not load_update_settings(paths.get_backup_root()).check or _vcs_info() is not None:
+        if not _install_origin()[0] or not load_update_settings(paths.get_backup_root()).check:
             return None
         method = _detect_install_method()
         cached_data = read_cache(CACHE_PATH, CACHE_TTL)
@@ -351,22 +352,52 @@ def install_identity() -> dict:
     """
     from claude_swap import __version__
 
-    vcs_info = _vcs_info()
+    _, vcs_info = _install_origin()
     return {"version": __version__, "source": (vcs_info or {}).get("commit_id") or None}
 
 
-def _vcs_info() -> dict | None:
+def _install_origin() -> tuple[bool, dict | None]:
+    """Report a registry install and any VCS identity from local metadata.
+
+    Installed wheels record their dist-info files in RECORD. A registry
+    install has no direct_url.json on disk or in RECORD. read_text alone
+    cannot establish absence: importlib also returns None for unreadable
+    metadata. An unrecognised or unverifiable install cannot update itself.
+    """
     from importlib import metadata
 
     try:
-        raw = metadata.distribution("claude-swap").read_text("direct_url.json")
-        direct_url = json.loads(raw) if raw else None
-    except (OSError, ImportError, ValueError):
-        return None
-    if isinstance(direct_url, dict) and "vcs_info" in direct_url:
-        info = direct_url["vcs_info"]
-        return info if isinstance(info, dict) else {}
-    return None
+        dist = metadata.distribution("claude-swap")
+        raw = dist.read_text("direct_url.json")
+        if raw is not None:
+            direct_url = json.loads(raw)
+            if isinstance(direct_url, dict) and "vcs_info" in direct_url:
+                info = direct_url["vcs_info"]
+                return False, info if isinstance(info, dict) else {}
+            return False, None
+
+        record = dist.read_text("RECORD")
+        if not record:
+            return False, None
+        files = [Path(name) for name, _, _ in csv.reader(record.splitlines(), strict=True)]
+        meta, = (
+            path for path in files
+            if path.name == "METADATA" and path.parent.suffix == ".dist-info"
+        )
+        direct_url_path = meta.with_name("direct_url.json")
+        if (
+            meta.with_name("RECORD") not in files
+            or direct_url_path in files
+            or not dist.locate_file(meta).is_file()
+        ):
+            return False, None
+        try:
+            dist.locate_file(direct_url_path).lstat()
+        except FileNotFoundError:
+            return True, None
+    except (OSError, ImportError, ValueError, TypeError, AttributeError, csv.Error):
+        pass
+    return False, None
 
 
 def describe_identity(identity: dict | None) -> str:
@@ -445,8 +476,15 @@ def run_self_upgrade(current_version: str | None = None) -> int:
     """
     from claude_swap.printer import accent, error, warning
 
-    if _vcs_info() is not None:
-        error("This install is pinned to a VCS source. Run `qsw claude upgrade` to update.")
+    if not load_update_settings(paths.get_backup_root()).check:
+        error("Updates are disabled by updates.check. Enable it before running `cswap upgrade`.")
+        return 1
+    registry, vcs_info = _install_origin()
+    if not registry:
+        if vcs_info is not None:
+            error("This install is pinned to a VCS source. Run `qsw claude upgrade` to update.")
+        else:
+            error("Registry install could not be verified. Use the original installer to update.")
         return 1
 
     if current_version is None:

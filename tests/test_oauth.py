@@ -1327,7 +1327,7 @@ class TestClassifyUsageError:
 
 class TestUsageRequestLog:
     """``request_usage_data`` logs one INFO line per request when asked
-    (outcome, token tag, slot, process, request and cf-ray ids), never reads a
+    (outcome, token tag, slot, process, and safe quota headers), never reads a
     body for it, and changes nothing it returns or raises."""
 
     TOKEN = "sk-ant-oat01-secret"
@@ -1361,17 +1361,18 @@ class TestUsageRequestLog:
             caplog, return_value=self._ok({"request-id": "req_ok", "cf-ray": "9a8b7c6d-xy"}),
         )
         assert raised is None
-        for part in ("http-200", self.TAG, "slot 7", f"pid {os.getpid()}", "request-id req_ok",
-                     "cf-ray 9a8b7c6d-xy"):
+        for part in ("http-200", self.TAG, "slot 7", f"pid {os.getpid()}"):
             assert part in line
         assert self.TOKEN not in line
+        assert "request-id" not in line
+        assert "cf-ray" not in line
 
     @pytest.mark.parametrize("err, present, absent", [
         (HTTP(429, {"request-id": "req_abc\nforged", "X-Request-Id": "xr_1", "Retry-After": "3600"}, RATE),
-         ["http-429", "request-id req_abc", "x-request-id xr_1", "retry-after 3600"],
-         ["rate_limit_error", "Slow down"]),
-        (HTTP(500, {"request-id": "req_5"}, RATE), ["http-500", "request-id req_5"],
-         ["rate_limit_error", "retry-after"]),
+         ["http-429", "retry-after 3600"],
+         ["request-id", "rate_limit_error", "Slow down"]),
+        (HTTP(500, {"request-id": "req_5"}, RATE), ["http-500"],
+         ["request-id", "rate_limit_error", "retry-after"]),
         (TimeoutError(), ["TimeoutError"], []),
         (urllib.error.URLError(TimeoutError()), ["URLError"], []),
     ])
@@ -2960,16 +2961,25 @@ def test_usage_body_is_not_logged_in_debug_mode(caplog):
     assert echo not in caplog.text
 
 
-def test_usage_request_log_allows_only_selected_headers(caplog):
+@pytest.mark.parametrize("retry, status, expected", [
+    ("3600", "rejected", ["retry-after 3600", "anthropic-ratelimit-unified-status rejected"]),
+    ("sk-ant-fake-retry", "sk-ant-fake-status", []),
+    ("3600\nforged", "arbitrary-server-content", []),
+])
+def test_usage_request_log_allows_only_safe_quota_headers(caplog, retry, status, expected):
     token = "fake-header-echo"
     headers = {
-        "request-id": "req_visible",
+        "request-id": "req_private",
         "x-request-id": token,
         "Set-Cookie": "fake-cookie-echo",
         "Location": "https://example.invalid/fake-location-echo",
+        "Retry-After": retry,
+        "anthropic-ratelimit-unified-status": status,
     }
     with caplog.at_level(logging.DEBUG, logger="claude-swap"):
-        oauth._log_usage_request(token, "http-302", headers, None)
-    assert "request-id req_visible" in caplog.text
-    for secret in (token, "fake-cookie-echo", "fake-location-echo"):
+        oauth._log_usage_request(token, "http-429", headers, None)
+    for field in expected:
+        assert field in caplog.text
+    for secret in ("request-id", "req_private", token, "fake-cookie-echo",
+                   "fake-location-echo", "sk-ant-", "forged", "arbitrary-server-content"):
         assert secret not in caplog.text
