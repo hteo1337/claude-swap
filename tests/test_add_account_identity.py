@@ -902,3 +902,11 @@ def test_captured_email_with_apostrophe_survives_list_and_status(
     cli.main()
     status = json.loads(capsys.readouterr().out)
     assert listed["accounts"][0]["email"] == status["active"]["email"] == email
+
+
+def test_capture_email_grammar_keeps_addresses_safe_for_backup_filenames():
+    from claude_swap.identity_format import valid_email
+
+    assert valid_email("o'connor@example.test")
+    assert not valid_email("first/second@example.test")
+    assert not valid_email("first?second@example.test")
