@@ -13,7 +13,12 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from claude_swap.diagnostics import exception_summary
+from claude_swap.diagnostics import (
+    authored_message,
+    diagnostic_choice,
+    diagnostic_id,
+    exception_summary,
+)
 from claude_swap import __version__
 from claude_swap.credentials import looks_like_api_key
 from claude_swap.exceptions import (
@@ -52,9 +57,9 @@ def _parse_payload(text: str, label: str) -> dict:
     try:
         parsed = json.loads(text)
     except json.JSONDecodeError as exc:
-        raise TransferError(f"{label} is not valid JSON: {exception_summary(exc)}") from None
+        raise TransferError(authored_message('{} is not valid JSON: {}', label, exception_summary(exc))) from None
     if not isinstance(parsed, dict):
-        raise TransferError(f"{label} must be a JSON object")
+        raise TransferError(authored_message('{} must be a JSON object', label))
     return parsed
 
 
@@ -87,16 +92,16 @@ def _validate_imported_account(switcher: ClaudeAccountSwitcher, account: dict) -
     constrained before use.
     """
     if not isinstance(account, dict):
-        raise TransferError("account entry must be a JSON object")
+        raise TransferError(authored_message("account entry must be a JSON object"))
 
     email = account.get("email")
     if not isinstance(email, str) or not switcher._validate_email(email):
-        raise TransferError(f"invalid or missing email in imported account: {email!r}")
+        raise TransferError(authored_message("invalid or missing email in imported account"))
 
     raw_number = account.get("number")
     if isinstance(raw_number, bool) or not isinstance(raw_number, int) or raw_number < 1:
         raise TransferError(
-            f"invalid slot number in imported account ({email}): {raw_number!r}"
+            authored_message("invalid slot number in imported account: expected a positive integer")
         )
 
     # Org/uuid/added must be strings (or absent). A list/dict here would
@@ -106,7 +111,12 @@ def _validate_imported_account(switcher: ClaudeAccountSwitcher, account: dict) -
         if field in account and account[field] is not None:
             if not isinstance(account[field], str):
                 raise TransferError(
-                    f"{field} for {email} must be a string, got {type(account[field]).__name__}"
+                    authored_message(
+                        '{} for {} must be a string, got {}',
+                        diagnostic_choice(field, "organizationUuid", "organizationName", "uuid", "added", "alias"),
+                        diagnostic_id(email, email=True),
+                        diagnostic_id(type(account[field]).__name__),
+                    )
                 )
 
     alias = account.get("alias")
@@ -114,7 +124,11 @@ def _validate_imported_account(switcher: ClaudeAccountSwitcher, account: dict) -
         try:
             normalize_alias(alias)
         except ValueError as e:
-            raise TransferError(f"invalid alias for {email}: {exception_summary(e)}") from None
+            raise TransferError(authored_message(
+                                    'invalid alias for {}: {}',
+                                    diagnostic_id(email, email=True),
+                                    exception_summary(e),
+                                )) from None
 
     return email, str(raw_number)
 
@@ -139,7 +153,7 @@ def _atomic_write_file(path: Path, content: str) -> None:
     """
     if path.is_dir():
         raise TransferError(
-            f"export destination must be a file path, not a directory: {path}"
+            authored_message('export destination must be a file path, not a directory: {}', path)
         )
     atomic_write_text(path, content, follow_symlinks=False)
 
@@ -155,7 +169,7 @@ def _slim_config(config_obj: dict, label: str) -> dict:
     oauth = config_obj.get("oauthAccount")
     if not isinstance(oauth, dict):
         raise TransferError(
-            f"{label} is missing oauthAccount — cannot export"
+            authored_message('{} is missing oauthAccount — cannot export', label)
         )
     return {"oauthAccount": oauth}
 
@@ -199,7 +213,7 @@ def export_accounts(
     """
     sequence_data = switcher._get_sequence_data_migrated()
     if not sequence_data or not sequence_data.get("accounts"):
-        raise TransferError("no accounts to export — run cswap --add-account first")
+        raise TransferError(authored_message("no accounts to export — run cswap --add-account first"))
 
     accounts_map = sequence_data["accounts"]
 
@@ -211,7 +225,7 @@ def export_accounts(
     if explicit_account:
         resolved = switcher._resolve_account_identifier(account)
         if resolved is None or resolved not in accounts_map:
-            raise TransferError(f"account not found: {account}")
+            raise TransferError(authored_message("account not found"))
         target_nums = [resolved]
     else:
         target_nums = sorted(accounts_map.keys(), key=int)
@@ -249,7 +263,10 @@ def export_accounts(
             )
             if not creds_text:
                 raise CredentialReadError(
-                    f"failed to read live credentials for active account {email}"
+                    authored_message(
+                        'failed to read live credentials for active account {}',
+                        diagnostic_id(email, email=True),
+                    )
                 )
         else:
             creds_text = switcher._read_account_credentials(num, email)
@@ -261,10 +278,18 @@ def export_accounts(
                 if explicit_account:
                     if not creds_text:
                         raise CredentialReadError(
-                            f"no backup credentials found for account {num} ({email})"
+                            authored_message(
+                                'no backup credentials found for account {} ({})',
+                                diagnostic_id(num),
+                                diagnostic_id(email, email=True),
+                            )
                         )
                     raise ConfigError(
-                        f"no backup config found for account {num} ({email})"
+                        authored_message(
+                            'no backup config found for account {} ({})',
+                            diagnostic_id(num),
+                            diagnostic_id(email, email=True),
+                        )
                     )
                 _eprint(
                     f"Skipping Account-{num} ({email}): no stored "
@@ -273,9 +298,9 @@ def export_accounts(
                 )
                 continue
 
-        config_obj = _parse_payload(config_text, f"config for {email}")
+        config_obj = _parse_payload(config_text, authored_message("config for {}", diagnostic_id(email, email=True)))
         if not full:
-            config_obj = _slim_config(config_obj, f"config for {email}")
+            config_obj = _slim_config(config_obj, authored_message("config for {}", diagnostic_id(email, email=True)))
 
         # API-key accounts store the credential as a raw ``sk-ant-…`` string,
         # not OAuth JSON — carry it verbatim (and tag the kind) so the JSON parse
@@ -284,7 +309,7 @@ def export_accounts(
         if is_api_key:
             creds_payload: Any = creds_text.strip()
         else:
-            creds_payload = _parse_payload(creds_text, f"credentials for {email}")
+            creds_payload = _parse_payload(creds_text, authored_message("credentials for {}", diagnostic_id(email, email=True)))
             if not full:
                 creds_payload = _slim_credentials(creds_payload)
         entry: dict[str, Any] = {
@@ -305,8 +330,10 @@ def export_accounts(
 
     if not accounts_payload:
         raise TransferError(
-            "no exportable accounts — all managed slots are missing stored "
-            "credentials/config. Re-add with: cswap --add-account --slot <number>"
+            authored_message(
+                "no exportable accounts — all managed slots are missing stored "
+                "credentials/config. Re-add with: cswap --add-account --slot <number>"
+            )
         )
 
     # Only carry activeAccountNumber if that slot is actually present in the
@@ -368,54 +395,61 @@ def import_accounts(
             # recipe, so the bytes on stdin are quite possibly that backup
             # piped straight back in without being decrypted first.
             raise TransferError(
-                "piped input is not UTF-8 text — decrypt an encrypted backup "
-                "first (e.g. gpg -d backup.gpg | cswap --import -)"
+                authored_message(
+                    "piped input is not UTF-8 text — decrypt an encrypted backup "
+                    "first (e.g. gpg -d backup.gpg | cswap --import -)"
+                )
             ) from None
     else:
         in_path = Path(source).expanduser()
         if not in_path.exists():
-            raise TransferError(f"import file not found: {in_path}")
+            raise TransferError(authored_message('import file not found: {}', in_path))
         # A directory satisfies exists(), and letting the read discover it
         # raises IsADirectoryError on POSIX but PermissionError on Windows;
         # checking up front gives one message on both, and mirrors the
         # destination guard in ``_atomic_write_file``.
         if in_path.is_dir():
             raise TransferError(
-                f"import source must be a file path, not a directory: {in_path}"
+                authored_message('import source must be a file path, not a directory: {}', in_path)
             )
         try:
             text = in_path.read_text(encoding="utf-8")
         except UnicodeDecodeError:
             raise TransferError(
-                f"{in_path} is not UTF-8 text — if it is an encrypted backup, "
-                "decrypt it first (e.g. gpg -d backup.gpg | cswap --import -)"
+                authored_message(
+                    '{} is not UTF-8 text — if it is an encrypted backup, decrypt it first (e.g. '
+                    'gpg -d backup.gpg | cswap --import -)',
+                    in_path,
+                )
             ) from None
         except OSError as e:
-            raise TransferError(f"could not read {in_path}: {exception_summary(e)}") from None
+            raise TransferError(authored_message('could not read {}: {}', in_path, exception_summary(e))) from None
 
     try:
         envelope = json.loads(text)
     except json.JSONDecodeError as exc:
-        raise TransferError(f"export file is not valid JSON: {exception_summary(exc)}") from None
+        raise TransferError(authored_message('export file is not valid JSON: {}', exception_summary(exc))) from None
 
     if not isinstance(envelope, dict):
-        raise TransferError("export file must be a JSON object")
+        raise TransferError(authored_message("export file must be a JSON object"))
 
     version = envelope.get("version")
     if version != FORMAT_VERSION:
         raise TransferError(
-            f"unsupported export version: {version!r} (expected {FORMAT_VERSION})"
+            authored_message('unsupported export version (expected {})', FORMAT_VERSION)
         )
 
     if envelope.get("encrypted") is True:
         raise TransferError(
-            "encrypted exports are not supported in this version — "
-            "decrypt before piping (e.g. gpg -d backup.gpg | cswap --import -)"
+            authored_message(
+                "encrypted exports are not supported in this version — "
+                "decrypt before piping (e.g. gpg -d backup.gpg | cswap --import -)"
+            )
         )
 
     accounts = envelope.get("accounts")
     if not isinstance(accounts, list) or not accounts:
-        raise TransferError("export file has no accounts to import")
+        raise TransferError(authored_message("export file has no accounts to import"))
 
     # Pass 1: validate every account before any writes. A malformed account
     # later in the list must not leave earlier accounts half-imported.
@@ -436,27 +470,34 @@ def import_accounts(
         creds_obj = raw.get("credentials")
         config_obj = raw.get("config")
         if not isinstance(config_obj, dict):
-            raise TransferError(f"config for {email} must be a JSON object")
+            raise TransferError(authored_message('config for {} must be a JSON object', diagnostic_id(email, email=True)))
         # API-key accounts carry the credential as a raw string; OAuth accounts
         # carry a JSON object.
         is_api_key = raw.get("kind") == "api_key" or isinstance(creds_obj, str)
         if is_api_key:
             if not (isinstance(creds_obj, str) and looks_like_api_key(creds_obj)):
                 raise TransferError(
-                    f"API-key credentials for {email} must be a raw sk-ant-… key "
-                    "(not an OAuth token)"
+                    authored_message(
+                        'API-key credentials for {} must be a raw sk-ant-… key (not an OAuth '
+                        'token)',
+                        diagnostic_id(email, email=True),
+                    )
                 )
             creds_text = creds_obj.strip()
         else:
             if not isinstance(creds_obj, dict):
                 raise TransferError(
-                    f"credentials for {email} must be a JSON object"
+                    authored_message('credentials for {} must be a JSON object', diagnostic_id(email, email=True))
                 )
             creds_text = json.dumps(creds_obj)
         key = (email, org_uuid)
         if key in seen_keys:
             raise TransferError(
-                f"duplicate account in export: {email} (org={org_uuid or 'personal'})"
+                authored_message(
+                    'duplicate account in export: {} (org={})',
+                    diagnostic_id(email, email=True),
+                    diagnostic_id(org_uuid) if org_uuid else authored_message("personal"),
+                )
             )
         seen_keys.add(key)
 
@@ -464,7 +505,7 @@ def import_accounts(
         if alias:
             alias_key = normalize_alias(alias)  # already validated in pass-1 above
             if alias_key in seen_aliases:
-                raise TransferError(f"duplicate alias in export: {alias_key}")
+                raise TransferError(authored_message('duplicate alias in export: {}', diagnostic_id(alias_key)))
             seen_aliases.add(alias_key)
             owner = local_aliases.get(alias_key)
             if owner is not None and owner != (email, org_uuid):
@@ -735,19 +776,22 @@ def import_usage(
     else:
         in_path = Path(source).expanduser()
         if not in_path.exists():
-            raise TransferError(f"usage file not found: {in_path}")
+            raise TransferError(authored_message('usage file not found: {}', in_path))
         text = in_path.read_text(encoding="utf-8")
 
-    document = _parse_payload(text, "usage document")
+    document = _parse_payload(text, authored_message("usage document"))
     version = document.get("schemaVersion")
     if version != JSON_SCHEMA_VERSION:
         raise TransferError(
-            f"unsupported usage document schemaVersion: {version!r} "
-            f"(expected {JSON_SCHEMA_VERSION}, as printed by 'cswap list --json')"
+            authored_message(
+                "unsupported usage document schemaVersion (expected {}, as printed by 'cswap list"
+                " --json')",
+                JSON_SCHEMA_VERSION,
+            )
         )
     rows = document.get("accounts")
     if not isinstance(rows, list):
-        raise TransferError("usage document has no accounts list")
+        raise TransferError(authored_message("usage document has no accounts list"))
 
     # Validate every row before writing any, as import_accounts does: a
     # malformed row later in the list must not leave earlier ones adopted.
@@ -757,11 +801,11 @@ def import_usage(
     skipped = 0
     for row in rows:
         if not isinstance(row, dict):
-            raise TransferError("each account row must be a JSON object")
+            raise TransferError(authored_message("each account row must be a JSON object"))
         email = row.get("email")
         org_uuid = row.get("organizationUuid") or ""
         if not isinstance(email, str) or not email or not isinstance(org_uuid, str):
-            raise TransferError("each account row needs an email and an organizationUuid")
+            raise TransferError(authored_message("each account row needs an email and an organizationUuid"))
         if row.get("usageStatus") != "ok":
             skipped += 1
             continue
@@ -773,20 +817,30 @@ def import_usage(
             or age_s < 0
         ):
             raise TransferError(
-                f"usageAgeSeconds for {email} must be a non-negative number"
+                authored_message(
+                    'usageAgeSeconds for {} must be a non-negative number',
+                    diagnostic_id(email, email=True),
+                )
             )
         try:
             usage = usage_from_json(row.get("usage"))
         except ValueError as exc:
-            raise TransferError(f"usage for {email}: {exception_summary(exc)}") from None
+            raise TransferError(authored_message(
+                                    'usage for {}: {}',
+                                    diagnostic_id(email, email=True),
+                                    exception_summary(exc),
+                                )) from None
         num = switcher._find_account_slot(local_data, email, org_uuid)
         if num is None:
             skipped += 1
             continue
         if num in readings:
             raise TransferError(
-                f"duplicate account in usage document: {email} "
-                f"(org={org_uuid or 'personal'})"
+                authored_message(
+                    'duplicate account in usage document: {} (org={})',
+                    diagnostic_id(email, email=True),
+                    diagnostic_id(org_uuid) if org_uuid else authored_message("personal"),
+                )
             )
         readings[num] = (usage, float(age_s))
         identities[num] = (email, org_uuid)

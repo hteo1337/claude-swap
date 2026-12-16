@@ -10,7 +10,12 @@ import os
 import sys
 from datetime import datetime, timezone
 
-from claude_swap.diagnostics import exception_summary, public_error_message
+from claude_swap.diagnostics import (
+    authored_message,
+    diagnostic_id,
+    exception_summary,
+    public_error_message,
+)
 from claude_swap import __version__, paths, printer
 from claude_swap.exceptions import ClaudeSwitchError, ConfigError, SessionError
 from claude_swap.json_output import error_envelope
@@ -353,15 +358,17 @@ def _run_launch(args: argparse.Namespace, tail: list[str]) -> None:
             return  # only reachable in tests
         if args.require_session:
             reason = (
-                f"Mapped account {email} no longer exists"
+                authored_message("Mapped account {} no longer exists", diagnostic_id(email, email=True))
                 if email is not None
-                else f"No account is mapped for {os.getcwd()}"
+                else authored_message("No account is mapped for the current directory")
             )
             raise SessionError(
-                f"{reason}, so this launch would run plain claude on the "
-                "default login rather than in a session profile, which "
-                "--require-session refuses. Pass an account (number or "
-                "email), or map this directory with `cswap map <NUM|EMAIL>`."
+                authored_message(
+                    '{}, so this launch would run plain claude on the default login rather than '
+                    'in a session profile, which --require-session refuses. Pass an account '
+                    '(number or email), or map this directory with `cswap map <NUM|EMAIL>`.',
+                    reason,
+                )
             )
         if email is not None:
             warning(
@@ -811,7 +818,7 @@ Examples:
         from claude_swap import desktop
 
         if not desktop.supported():
-            raise desktop.DesktopError(desktop.UNSUPPORTED)
+            raise desktop.unsupported_error()
         switcher = ClaudeAccountSwitcher(debug=args.debug)
         _guard_root(switcher)
 
@@ -840,7 +847,7 @@ Examples:
             try:
                 desktop.remove_profile(folder)
             except OSError as e:
-                raise desktop.DesktopError(f"Could not delete {folder}: {exception_summary(e)}") from None
+                raise desktop.DesktopError(authored_message('Could not delete {}: {}', folder, exception_summary(e))) from None
             print(f"{accent('Deleted')} {folder}")
             return
 

@@ -29,7 +29,7 @@ from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
-from claude_swap.diagnostics import exception_summary
+from claude_swap.diagnostics import authored_message, diagnostic_id, exception_summary
 from claude_swap import macos_keychain
 from claude_swap.exceptions import MigrationIncomplete
 from claude_swap.fsutil import atomic_write_text
@@ -164,7 +164,7 @@ def migrate_macos_keyring_to_security(switcher: "ClaudeAccountSwitcher") -> bool
         # Keychain unusable (locked/denied/missing) — defer, don't skip real
         # entries. A programming error is NOT caught here; it propagates.
         raise MigrationIncomplete(
-            f"Keychain unavailable, deferring macOS keyring migration: {exception_summary(e)}"
+            authored_message('Keychain unavailable, deferring macOS keyring migration: {}', exception_summary(e))
         ) from None
     if not pending:
         return True  # All accounts already in the security service.
@@ -271,7 +271,7 @@ def migrate_macos_keyring_to_security(switcher: "ClaudeAccountSwitcher") -> bool
                         account_num, email
                     )
                     if unreadable:
-                        raise MigrationIncomplete("Current backup could not be verified") from None
+                        raise MigrationIncomplete(authored_message("Current backup could not be verified")) from None
                     if existing and existing != creds:
                         # Keep the canonical backup and the legacy item.
                         continue
@@ -322,14 +322,20 @@ def migrate_macos_keyring_to_security(switcher: "ClaudeAccountSwitcher") -> bool
 
     if failed:
         hint = (
-            ". If macOS showed a Keychain permission window, run `cswap list` in a "
-            'terminal and approve it (login password, then "Always Allow")'
+            authored_message(
+                ". If macOS showed a Keychain permission window, run `cswap list` in a "
+                'terminal and approve it (login password, then "Always Allow")'
+            )
             if timed_out
-            else ""
+            else authored_message("")
         )
         raise MigrationIncomplete(
-            f"{failed} account(s) could not be migrated to the security service; "
-            f"will retry on next run{hint}"
+            authored_message(
+                '{} account(s) could not be migrated to the security service; will retry on next '
+                'run{}',
+                failed,
+                hint,
+            )
         )
     return True
 

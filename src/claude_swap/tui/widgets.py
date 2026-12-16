@@ -15,6 +15,7 @@ from rich.text import Text
 from textual.widgets import ListItem, Static
 
 from claude_swap import oauth, pace, subscription
+from claude_swap.diagnostics import diagnostic_status
 from claude_swap.json_output import USAGE_API_KEY, USAGE_RELOGIN_REQUIRED
 from claude_swap.models import AccountSnapshot
 from claude_swap.oauth import FIVE_HOUR_LABEL
@@ -293,7 +294,7 @@ def account_card_text(
             # Same wording as the CLI detail line: error KINDS with a
             # friendly note render it, so both surfaces describe the state
             # identically.
-            note = ERROR_NOTES.get(acc.usage.last_error, acc.usage.last_error)
+            note = ERROR_NOTES.get(acc.usage.last_error, diagnostic_status(acc.usage.last_error))
             text.append(f" · {note}", style=palette.muted)
         return text
 

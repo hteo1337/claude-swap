@@ -49,7 +49,7 @@ def _parse_version(v: str) -> _Version:
     """
     m = _VERSION_RE.match(v)
     if m is None:
-        raise ValueError(f"unrecognized version: {v!r}")
+        raise ValueError("unrecognized version")
     release = tuple(int(x) for x in m.group(1).split("."))
     # PEP 440 makes 0.27 and 0.27.0 the same release, and the pre-release rank
     # only means anything once the release segments line up.

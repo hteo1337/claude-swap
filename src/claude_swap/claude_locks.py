@@ -40,7 +40,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from claude_swap.diagnostics import exception_summary
+from claude_swap.diagnostics import authored_message, exception_summary
 from claude_swap.exceptions import ClaudeCodeLockTimeout
 from claude_swap.paths import get_claude_config_home, get_global_config_path
 
@@ -177,8 +177,11 @@ def proper_lockfile(
             pass
         if time.monotonic() - start > timeout:
             raise ClaudeCodeLockTimeout(
-                f"Could not acquire {lock_dir.name} — Claude Code appears "
-                "to be refreshing credentials. Retry in a few seconds."
+                authored_message(
+                    'Could not acquire {} — Claude Code appears to be refreshing credentials. '
+                    'Retry in a few seconds.',
+                    lock_dir,
+                )
             )
         try:
             held_mtime = os.stat(lock_dir).st_mtime

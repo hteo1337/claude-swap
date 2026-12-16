@@ -25,6 +25,7 @@ from textual.screen import Screen
 from textual.widgets import Footer, RichLog, Static
 
 from claude_swap import oauth
+from claude_swap.diagnostics import diagnostic_worker
 from claude_swap.autoswitch import (
     AutoSwitchEngine,
     AutoSwitchEvent,
@@ -227,7 +228,7 @@ class AutoScreen(Screen):
         )
         self._engine = engine
         self.run_worker(
-            engine.run_loop,
+            diagnostic_worker(engine.run_loop),
             thread=True,
             group="engine",
             exit_on_error=False,

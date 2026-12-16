@@ -143,3 +143,23 @@ def test_lazy_open_refuses_a_log_symlink_created_after_setup(tmp_path):
     finally:
         handler.close()
         logger.removeHandler(handler)
+
+
+def test_file_and_console_handlers_bound_exception_diagnostics(tmp_path, capsys):
+    logger = setup_logging(tmp_path, debug=True)
+    marker = "synthetic-logger-exception-marker"
+    try:
+        try:
+            raise OSError(marker)
+        except OSError as exc:
+            logger.exception("Credential read failed: %s", exc)
+        output = capsys.readouterr().err
+        logged = (tmp_path / "claude-swap.log").read_text(encoding="utf-8")
+        for text in (output, logged):
+            assert "Credential read failed: OSError" in text
+            assert marker not in text
+            assert "Traceback" not in text
+    finally:
+        for handler in logger.handlers[:]:
+            handler.close()
+            logger.removeHandler(handler)

@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 from typing import NamedTuple, Protocol
 
-from claude_swap.diagnostics import exception_summary
+from claude_swap.diagnostics import authored_message, diagnostic_id, exception_summary
 from claude_swap import macos_keychain
 from claude_swap.exceptions import (
     CredentialError,
@@ -922,7 +922,7 @@ class CredentialStore:
             data = self._read_global_config()
         except Exception as e:  # pragma: no cover - defensive
             raise CredentialWriteError(
-                f"Failed to read global config for update: {exception_summary(e)}"
+                authored_message('Failed to read global config for update: {}', exception_summary(e))
             ) from None
         if data is None and path.exists():
             # UNREADABLE, not absent — the same distinction `_clear_managed_key`
@@ -933,8 +933,11 @@ class CredentialStore:
             # `oauthAccount`, `projects` and `mcpServers` were gone.
             # An ABSENT config has nothing to preserve and is a genuine start.
             raise CredentialWriteError(
-                f"{path} exists but could not be read — refusing to overwrite "
-                "it. Move or repair the file, then retry."
+                authored_message(
+                    '{} exists but could not be read — refusing to overwrite it. Move or repair '
+                    'the file, then retry.',
+                    path,
+                )
             )
         data = data or {}
         mutator(data)
@@ -1062,7 +1065,7 @@ class CredentialStore:
             raise
         except Exception as e:
             raise CredentialWriteError(
-                f"Failed to write managed API key: {exception_summary(e)}"
+                authored_message('Failed to write managed API key: {}', exception_summary(e))
             ) from None
 
         # Mutual exclusion: drop the OAuth credential so it can't shadow the key.
@@ -1229,7 +1232,7 @@ class CredentialStore:
             self._write_active_credentials_file(credentials)
         except Exception as e:
             raise CredentialWriteError(
-                f"Failed to write credentials: {exception_summary(e)}"
+                authored_message('Failed to write credentials: {}', exception_summary(e))
             ) from None
         cleared = self._delete_active_keychain_entry()
         if self._host.platform == Platform.MACOS and not (
@@ -1741,8 +1744,13 @@ class CredentialStore:
                 self._kc_delete_backup(account_num, email)
         except (OSError, *macos_keychain.KEYCHAIN_ERRORS) as e:
             raise CredentialError(
-                f"Could not clear stored credentials for slot {account_num} "
-                f"({email}) — aborting before commit: {exception_summary(e)}"
+                authored_message(
+                    'Could not clear stored credentials for slot {} ({}) — aborting before '
+                    'commit: {}',
+                    diagnostic_id(account_num),
+                    diagnostic_id(email, email=True),
+                    exception_summary(e),
+                )
             ) from None
         # Final belt: catches any backend view the deletes above missed. The
         # plain reader cannot serve this — it is the exact reader this
@@ -1754,8 +1762,11 @@ class CredentialStore:
         value, unreadable = self._read_account_credentials_ex(account_num, email)
         if value or unreadable:
             raise CredentialError(
-                f"Could not clear stored credentials for slot {account_num} "
-                f"({email}) — aborting before commit"
+                authored_message(
+                    'Could not clear stored credentials for slot {} ({}) — aborting before commit',
+                    diagnostic_id(account_num),
+                    diagnostic_id(email, email=True),
+                )
             )
 
     def delete_previous_backup(self, account_num: str, email: str) -> None:
@@ -2110,9 +2121,11 @@ class CredentialStore:
                 # CORRUPT deliberately falls through: the set-aside below is
                 # the only repair, and it can only happen on a write.
                 raise CredentialReadError(
-                    "the unclaimed manifest is unreadable; refusing to rewrite "
-                    "it from an empty read, which would orphan every stashed "
-                    "successor it maps"
+                    authored_message(
+                        "the unclaimed manifest is unreadable; refusing to rewrite "
+                        "it from an empty read, which would orphan every stashed "
+                        "successor it maps"
+                    )
                 )
             mutate(entries)
             self._write_stash_manifest(entries)

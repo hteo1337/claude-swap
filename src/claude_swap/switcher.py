@@ -16,7 +16,14 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from claude_swap.diagnostics import exception_summary
+from claude_swap.diagnostics import (
+    authored_message,
+    diagnostic_choice,
+    diagnostic_id,
+    diagnostic_ids,
+    diagnostic_status,
+    exception_summary,
+)
 from claude_swap import macos_keychain
 
 from claude_swap.exceptions import (
@@ -425,7 +432,7 @@ def _usage_entry_lines(
         return out
     detail = "usage unavailable"
     if entry.last_error:
-        detail += f" ({ERROR_NOTES.get(entry.last_error, entry.last_error)})"
+        detail += f" ({ERROR_NOTES.get(entry.last_error, diagnostic_status(entry.last_error))})"
     out = [dimmed(detail)]
     if login_line is not None:
         out.append(f"{dimmed('└')} {login_line}")
@@ -446,7 +453,7 @@ def _usage_age_head(entry: UsageEntry, has_rows: bool) -> tuple[str | None, str 
         return None, None
     age = format_age(int(entry.fetched_at * 1000))
     if entry.last_error:
-        note = ERROR_NOTES.get(entry.last_error, entry.last_error)
+        note = ERROR_NOTES.get(entry.last_error, diagnostic_status(entry.last_error))
         return f"last read {age} ({note})", None
     if entry.decision_value() is None:
         return f"last read {age}", None
@@ -513,7 +520,7 @@ def _bar_entry_lines(
 
     detail = "usage unavailable"
     if entry.last_error:
-        detail += f" ({ERROR_NOTES.get(entry.last_error, entry.last_error)})"
+        detail += f" ({ERROR_NOTES.get(entry.last_error, diagnostic_status(entry.last_error))})"
     out = [Text(detail, style=pal.sev_warn)]
     if compact_login is not None:
         out.extend(list_view.tree([compact_login]))
@@ -763,16 +770,24 @@ class ClaudeAccountSwitcher:
             self._logger.warning(f"Invalid JSON in {path}")
             if strict:
                 raise ConfigError(
-                    f"{path} exists but could not be parsed ({exception_summary(e)}). Repair or "
-                    "move it, then retry — refusing to overwrite it unread."
+                    authored_message(
+                        '{} exists but could not be parsed ({}). Repair or move it, then retry — '
+                        'refusing to overwrite it unread.',
+                        path,
+                        exception_summary(e),
+                    )
                 ) from None
             return None
         except OSError as e:
             self._logger.warning(f"Could not read {path}: {exception_summary(e)}")
             if strict:
                 raise ConfigError(
-                    f"{path} exists but could not be read ({exception_summary(e)}). Fix what is "
-                    "blocking the read, then retry."
+                    authored_message(
+                        '{} exists but could not be read ({}). Fix what is blocking the read, '
+                        'then retry.',
+                        path,
+                        exception_summary(e),
+                    )
                 ) from None
             return None
         if not isinstance(data, dict):
@@ -781,8 +796,11 @@ class ClaudeAccountSwitcher:
             )
             if strict:
                 raise ConfigError(
-                    f"{path} holds {type(data).__name__}, not a JSON object. "
-                    "Repair or move it, then retry."
+                    authored_message(
+                        '{} holds {}, not a JSON object. Repair or move it, then retry.',
+                        path,
+                        diagnostic_id(type(data).__name__),
+                    )
                 )
             return None
         return data
@@ -831,8 +849,12 @@ class ClaudeAccountSwitcher:
             atomic_write_bytes(salvage, path.read_bytes())
         except OSError as e:
             raise SwitchError(
-                f"{path} could not be parsed and the salvage copy failed "
-                f"({exception_summary(e)}); aborting rather than destroying it"
+                authored_message(
+                    '{} could not be parsed and the salvage copy failed ({}); aborting rather '
+                    'than destroying it',
+                    path,
+                    exception_summary(e),
+                )
             ) from None
         msg = (
             f"{path.name} could not be parsed — a copy was kept at "
@@ -860,7 +882,7 @@ class ClaudeAccountSwitcher:
         try:
             content = json.dumps(data, indent=2, allow_nan=False)
         except ValueError as e:
-            raise ConfigError(f"Generated invalid JSON: {exception_summary(e)}") from None
+            raise ConfigError(authored_message('Generated invalid JSON: {}', exception_summary(e))) from None
         atomic_write_text(path, content)
 
     # -- credential storage (delegates to CredentialStore) ----------------
@@ -934,11 +956,13 @@ class ClaudeAccountSwitcher:
         active = self._read_active_credentials()
         if active.degraded:
             raise CredentialReadError(
-                "The macOS Keychain is unreadable right now (locked or no GUI "
-                "session), so the only readable credential is a plaintext "
-                "fallback that may be a superseded generation — capturing it "
-                "would file a spent refresh token against this slot. Retry "
-                "from a GUI terminal."
+                authored_message(
+                    "The macOS Keychain is unreadable right now (locked or no GUI "
+                    "session), so the only readable credential is a plaintext "
+                    "fallback that may be a superseded generation — capturing it "
+                    "would file a spent refresh token against this slot. Retry "
+                    "from a GUI terminal."
+                )
             )
         return active.value
 
@@ -1305,11 +1329,11 @@ class ClaudeAccountSwitcher:
         account_num = self._resolve_account_identifier(identifier, data)
         if not account_num:
             raise AccountNotFoundError(
-                f"No account found with identifier: {identifier}"
+                authored_message("No account found with the supplied identifier")
             )
         record = data.get("accounts", {}).get(account_num)
         if not record:
-            raise AccountNotFoundError(f"Account-{account_num} does not exist")
+            raise AccountNotFoundError(authored_message('Account-{} does not exist', diagnostic_id(account_num)))
         return (
             account_num,
             record.get("email", ""),
@@ -1332,22 +1356,26 @@ class ClaudeAccountSwitcher:
         try:
             normalized = normalize_alias(alias)
         except ValueError as e:
-            raise ValidationError(f"Invalid alias ({exception_summary(e)})") from None
+            raise ValidationError(authored_message('Invalid alias ({})', exception_summary(e))) from None
 
         self._get_sequence_data_migrated()
         account_num = self._resolve_account_identifier(identifier)
         if not account_num:
             raise AccountNotFoundError(
-                f"No account found with identifier: {identifier}"
+                authored_message("No account found with the supplied identifier")
             )
         data = self._get_sequence_data() or {}
         record = data.get("accounts", {}).get(account_num)
         if not record:
-            raise AccountNotFoundError(f"Account-{account_num} does not exist")
+            raise AccountNotFoundError(authored_message('Account-{} does not exist', diagnostic_id(account_num)))
 
         conflict = self._alias_in_use(normalized, exclude_num=account_num)
         if conflict is not None:
-            raise ConfigError(f"Alias '{normalized}' is already used by account {conflict}")
+            raise ConfigError(authored_message(
+                                  "Alias '{}' is already used by account {}",
+                                  diagnostic_id(normalized),
+                                  diagnostic_id(conflict),
+                              ))
 
         record["alias"] = normalized
         data["lastUpdated"] = get_timestamp()
@@ -1369,12 +1397,12 @@ class ClaudeAccountSwitcher:
         account_num = self._resolve_account_identifier(identifier)
         if not account_num:
             raise AccountNotFoundError(
-                f"No account found with identifier: {identifier}"
+                authored_message("No account found with the supplied identifier")
             )
         data = self._get_sequence_data() or {}
         record = data.get("accounts", {}).get(account_num)
         if not record:
-            raise AccountNotFoundError(f"Account-{account_num} does not exist")
+            raise AccountNotFoundError(authored_message('Account-{} does not exist', diagnostic_id(account_num)))
 
         if "alias" in record:
             del record["alias"]
@@ -1419,7 +1447,7 @@ class ClaudeAccountSwitcher:
         Returns the two resolved slot numbers ``(first_num, second_num)``.
         """
         if not self.sequence_file.exists():
-            raise ConfigError("No accounts are managed yet")
+            raise ConfigError(authored_message("No accounts are managed yet"))
 
         # Local I/O only from here on, so the account lock can span the whole
         # resolve-validate-mutate sequence — a concurrent switch or usage-
@@ -1446,18 +1474,22 @@ class ClaudeAccountSwitcher:
         creds, unreadable = self._read_account_credentials_ex(account_num, email)
         if unreadable:
             raise ConfigError(
-                f"Account-{account_num}'s stored credential could not be "
-                "read (keychain unavailable?); nothing was changed. Retry "
-                "once it is readable again."
+                authored_message(
+                    "Account-{}'s stored credential could not be read (keychain unavailable?); "
+                    'nothing was changed. Retry once it is readable again.',
+                    diagnostic_id(account_num),
+                )
             )
         try:
             adopted = self._adopt_stashed_successor(account_num, email, creds)
         except CredentialReadError:
             raise ConfigError(
-                "The logins set aside by earlier refreshes could not be read, "
-                f"so whether Account-{account_num} has a newer login waiting "
-                "cannot be told. Nothing was changed. Retry once they are "
-                "readable again, or see `cswap unclaimed`."
+                authored_message(
+                    'The logins set aside by earlier refreshes could not be read, so whether '
+                    'Account-{} has a newer login waiting cannot be told. Nothing was changed. '
+                    'Retry once they are readable again, or see `cswap unclaimed`.',
+                    diagnostic_id(account_num),
+                )
             ) from None
         return adopted or creds
 
@@ -1489,14 +1521,21 @@ class ClaudeAccountSwitcher:
             free = consume_lock.acquire(timeout=0)
         except OSError as e:
             raise ConfigError(
-                f"Account-{account_num}'s refresh lock could not be opened "
-                f"({exception_summary(e)}), so whether its stored login is being "
-                "refreshed cannot be told. Nothing was changed."
+                authored_message(
+                    "Account-{}'s refresh lock could not be opened ({}), so whether its stored "
+                    'login is being refreshed cannot be told. Nothing was changed.',
+                    diagnostic_id(account_num),
+                    exception_summary(e),
+                )
             ) from None
         if not free:
             raise LockError(
-                f"Account-{account_num}'s stored login is being refreshed "
-                f"right now. Nothing was changed; retry {action} in a moment."
+                authored_message(
+                    "Account-{}'s stored login is being refreshed right now. Nothing was changed;"
+                    ' retry {} in a moment.',
+                    diagnostic_id(account_num),
+                    diagnostic_choice(action, "switch", "swap", "move", "remove", "purge", "the switch", "the swap", "the move", "the removal"),
+                )
             )
         consume_lock.release()
 
@@ -1512,20 +1551,20 @@ class ClaudeAccountSwitcher:
 
         num_a = self._resolve_account_identifier(first)
         if not num_a:
-            raise AccountNotFoundError(f"No account found with identifier: {first}")
+            raise AccountNotFoundError(authored_message("No account found with the supplied identifier"))
         num_b = self._resolve_account_identifier(second)
         if not num_b:
-            raise AccountNotFoundError(f"No account found with identifier: {second}")
+            raise AccountNotFoundError(authored_message("No account found with the supplied identifier"))
         if num_a == num_b:
-            raise ValidationError("Cannot swap an account with itself")
+            raise ValidationError(authored_message("Cannot swap an account with itself"))
 
         data = self._get_sequence_data() or {}
         record_a = data.get("accounts", {}).get(num_a)
         record_b = data.get("accounts", {}).get(num_b)
         if not record_a:
-            raise AccountNotFoundError(f"Account-{num_a} does not exist")
+            raise AccountNotFoundError(authored_message('Account-{} does not exist', diagnostic_id(num_a)))
         if not record_b:
-            raise AccountNotFoundError(f"Account-{num_b} does not exist")
+            raise AccountNotFoundError(authored_message('Account-{} does not exist', diagnostic_id(num_b)))
 
         email_a = record_a.get("email", "")
         email_b = record_b.get("email", "")
@@ -1736,11 +1775,13 @@ class ClaudeAccountSwitcher:
                     except FileExistsError:
                         del staged[key]  # not ours: never remove it
                         raise ConfigError(
-                            f"Found leftover staging from an interrupted swap: "
-                            f"{path}. It holds that slot's pre-swap credentials "
-                            f"and may be the only surviving copy. Verify both "
-                            f"accounts still work (`cswap list`), then delete "
-                            f"the file and retry."
+                            authored_message(
+                                'Found leftover staging from an interrupted swap: {}. It holds '
+                                "that slot's pre-swap credentials and may be the only surviving "
+                                'copy. Verify both accounts still work (`cswap list`), then '
+                                'delete the file and retry.',
+                                path,
+                            )
                         ) from None
                     with os.fdopen(fd, "w", encoding="utf-8") as fh:
                         fd = -1  # the file object owns the descriptor now
@@ -1752,7 +1793,7 @@ class ClaudeAccountSwitcher:
         except OSError as e:
             abort()
             raise ConfigError(
-                f"Could not stage swap material, nothing was changed: {exception_summary(e)}"
+                authored_message('Could not stage swap material, nothing was changed: {}', exception_summary(e))
             ) from None
         except BaseException:
             # A Ctrl-C reaches neither handler above, and the caller never
@@ -1918,13 +1959,12 @@ class ClaudeAccountSwitcher:
         """
         self._refuse_session_shell()
         if not self.sequence_file.exists():
-            raise ConfigError("No accounts are managed yet")
+            raise ConfigError(authored_message("No accounts are managed yet"))
 
         target = target.strip()
         if not target.isdigit() or int(target) < 1:
             raise ValidationError(
-                f"Target slot must be a positive slot number, got: {target!r} "
-                f"(use `swap` to trade two accounts by identifier)"
+                authored_message('Target slot must be a positive slot number (use `swap` to trade two accounts by identifier)')
             )
         target = str(int(target))  # normalize "01" -> "1"
 
@@ -1938,12 +1978,12 @@ class ClaudeAccountSwitcher:
             num_src = self._resolve_account_identifier(account)
             if not num_src:
                 raise AccountNotFoundError(
-                    f"No account found with identifier: {account}"
+                    authored_message("No account found with the supplied identifier")
                 )
 
             data = self._get_sequence_data() or {}
             if not data.get("accounts", {}).get(num_src):
-                raise AccountNotFoundError(f"Account-{num_src} does not exist")
+                raise AccountNotFoundError(authored_message('Account-{} does not exist', diagnostic_id(num_src)))
 
             # `add` numbers new accounts from the highest slot, so a stray huge
             # target would inflate every future account number.
@@ -1953,9 +1993,12 @@ class ClaudeAccountSwitcher:
             cap = max(99, max_slot)
             if int(target) > cap:
                 raise ValidationError(
-                    f"Target slot {target} is out of range (1-{cap}): new accounts "
-                    f"are numbered from the highest slot, so a large target would "
-                    f"inflate future account numbers"
+                    authored_message(
+                        'Target slot {} is out of range (1-{}): new accounts are numbered from '
+                        'the highest slot, so a large target would inflate future account numbers',
+                        diagnostic_id(target),
+                        cap,
+                    )
                 )
 
             if num_src == target:
@@ -1986,10 +2029,10 @@ class ClaudeAccountSwitcher:
         data = self._get_sequence_data() or {}
         record = data.get("accounts", {}).get(num_src)
         if not record:
-            raise AccountNotFoundError(f"Account-{num_src} does not exist")
+            raise AccountNotFoundError(authored_message('Account-{} does not exist', diagnostic_id(num_src)))
         if data.get("accounts", {}).get(target):
             raise ValidationError(
-                f"Slot {target} is already occupied — retry the move"
+                authored_message('Slot {} is already occupied — retry the move', diagnostic_id(target))
             )
         email = record.get("email", "")
 
@@ -2540,7 +2583,7 @@ class ClaudeAccountSwitcher:
             AccountNotFoundError: The identifier matches no managed account.
         """
         if not self.sequence_file.exists():
-            raise ConfigError("No accounts are managed yet")
+            raise ConfigError(authored_message("No accounts are managed yet"))
 
         # resolve_account migrates org fields and hard-errors on ambiguity.
         account_num, email, _ = self.resolve_account(identifier)
@@ -2548,7 +2591,7 @@ class ClaudeAccountSwitcher:
         data = self._get_sequence_data() or {}
         record = data.get("accounts", {}).get(account_num)
         if not record:
-            raise AccountNotFoundError(f"Account-{account_num} does not exist")
+            raise AccountNotFoundError(authored_message('Account-{} does not exist', diagnostic_id(account_num)))
         return account_num, email, data, record
 
     def set_account_threshold(self, identifier: str, threshold: object | None) -> None:
@@ -2645,7 +2688,7 @@ class ClaudeAccountSwitcher:
             AccountNotFoundError: identifier doesn't match any account.
         """
         if not self.sequence_file.exists():
-            raise ConfigError("No accounts are managed yet")
+            raise ConfigError(authored_message("No accounts are managed yet"))
 
         # resolve_account migrates org fields and hard-errors on ambiguity.
         account_num, email, _ = self.resolve_account(identifier)
@@ -2653,7 +2696,7 @@ class ClaudeAccountSwitcher:
         data = self._get_sequence_data() or {}
         record = data.get("accounts", {}).get(account_num)
         if not record:
-            raise AccountNotFoundError(f"Account-{account_num} does not exist")
+            raise AccountNotFoundError(authored_message('Account-{} does not exist', diagnostic_id(account_num)))
 
         verb = "disabled" if disabled else "enabled"
         if bool(record.get("disabled")) == disabled:
@@ -3370,11 +3413,14 @@ class ClaudeAccountSwitcher:
             # globs the entry files, so `cswap unclaimed` lists the orphans by
             # id and `--purge` drops them even with the manifest unreadable.
             raise CredentialReadError(
-                f"the unclaimed manifest is {manifest_verdict} and stashed "
-                f"entry files exist; deferring account {account_num}'s "
-                "adoption rather than POSTing a generation a stashed "
-                "successor may already have superseded (`cswap unclaimed` "
-                "lists them, `--purge` drops one)"
+                authored_message(
+                    'the unclaimed manifest is {} and stashed entry files exist; deferring '
+                    "account {}'s adoption rather than POSTing a generation a stashed successor "
+                    'may already have superseded (`cswap unclaimed` lists them, `--purge` drops '
+                    'one)',
+                    diagnostic_choice(manifest_verdict, "absent", "corrupt", "unreadable", "missing"),
+                    diagnostic_id(account_num),
+                )
             )
         for entry_id, meta in manifest.items():
             if meta.get("configSlot") != account_num:
@@ -3476,9 +3522,12 @@ class ClaudeAccountSwitcher:
             # which already degrades to "transient" and defers to the next
             # pass rather than discarding that generation.
             raise CredentialReadError(
-                f"stash entry {deferred_entry_id} for account {account_num} "
-                "is unreadable; deferring adoption rather than discarding "
-                "its generation"
+                authored_message(
+                    'stash entry {} for account {} is unreadable; deferring adoption rather than '
+                    'discarding its generation',
+                    diagnostic_id(deferred_entry_id),
+                    diagnostic_id(account_num),
+                )
             )
         return None
 
@@ -3613,19 +3662,29 @@ class ClaudeAccountSwitcher:
         pids = self._live_session_pids(account_num, email)
         if pids:
             raise SessionError(
-                f"Account-{account_num} ({email}) has a live session-mode Claude "
-                f"instance (PID {', '.join(map(str, pids))}). "
-                f"Exit it first, then retry {action}."
+                authored_message(
+                    'Account-{} ({}) has a live session-mode Claude instance (PID {}). Exit it '
+                    'first, then retry {}.',
+                    diagnostic_id(account_num),
+                    diagnostic_id(email, email=True),
+                    diagnostic_ids(pids),
+                    diagnostic_choice(action, "switch", "swap", "move", "remove", "purge", "the switch", "the swap", "the move", "the removal"),
+                )
             )
         session_dir = self._session_dir(account_num, email)
         _, unreadable = scan_live_sessions(session_dir)
         if unreadable:
             raise SessionError(
-                f"Account-{account_num} ({email}) has {unreadable} session "
-                f"record(s) that could not be read, so whether a Claude "
-                f"instance is live cannot be determined. Inspect "
-                f"{session_dir / 'sessions'} and remove or repair them, then "
-                f"retry {action}."
+                authored_message(
+                    'Account-{} ({}) has {} session record(s) that could not be read, so whether '
+                    'a Claude instance is live cannot be determined. Inspect {} and remove or '
+                    'repair them, then retry {}.',
+                    diagnostic_id(account_num),
+                    diagnostic_id(email, email=True),
+                    unreadable,
+                    session_dir / 'sessions',
+                    diagnostic_choice(action, "switch", "swap", "move", "remove", "purge", "the switch", "the swap", "the move", "the removal"),
+                )
             )
 
     def _invalidate_session_credentials(self, account_num: str, email: str) -> None:
@@ -3821,14 +3880,18 @@ class ClaudeAccountSwitcher:
             account_num, email, org_uuid
         ):
             raise SessionError(
-                f"Account-{account_num} ({email}) has a session profile whose "
-                "credential has rotated past the stored backup, and it could "
-                "not be adopted into the backup: the profile's identity file "
-                "(.claude.json) could not be read, or a Claude instance started "
-                "against it just now. Relocating the backup would carry a "
-                "consumed generation and lose the fresh one. Re-login inside "
-                f"the profile ('cswap run {account_num}', then /login) so its "
-                f"identity is rewritten, then retry {action}."
+                authored_message(
+                    'Account-{} ({}) has a session profile whose credential has rotated past the '
+                    "stored backup, and it could not be adopted into the backup: the profile's "
+                    'identity file (.claude.json) could not be read, or a Claude instance started'
+                    ' against it just now. Relocating the backup would carry a consumed '
+                    "generation and lose the fresh one. Re-login inside the profile ('cswap run "
+                    "{}', then /login) so its identity is rewritten, then retry {}.",
+                    diagnostic_id(account_num),
+                    diagnostic_id(email, email=True),
+                    diagnostic_id(account_num),
+                    diagnostic_choice(action, "switch", "swap", "move", "remove", "purge", "the switch", "the swap", "the move", "the removal"),
+                )
             )
 
     def _delete_session_profile(self, account_num: str, email: str) -> None:
@@ -4286,9 +4349,12 @@ class ClaudeAccountSwitcher:
         if now == verified:
             return
         raise ConfigError(
-            f"The active account changed while {verified[0]} was being "
-            f"verified (now {(now[0] if now else '') or 'unknown'}). Nothing "
-            f"was changed. Re-run when no other login is in flight."
+            authored_message(
+                'The active account changed while {} was being verified (now {}). Nothing was '
+                'changed. Re-run when no other login is in flight.',
+                diagnostic_id(verified[0], email=True),
+                diagnostic_id(now[0], email=True) if now else authored_message("unknown"),
+            )
         )
 
 
@@ -4321,10 +4387,12 @@ class ClaudeAccountSwitcher:
         if before is None or after is None or before == after:
             return
         raise ConfigError(
-            "The stored credential rotated while it was being verified. "
-            "Nothing was changed. Registering the pre-rotation generation "
-            "would hand the slot a credential the server has already "
-            "retired. Re-run when no refresh is in flight."
+            authored_message(
+                "The stored credential rotated while it was being verified. "
+                "Nothing was changed. Registering the pre-rotation generation "
+                "would hand the slot a credential the server has already "
+                "retired. Re-run when no refresh is in flight."
+            )
         )
 
     def _reject_foreign_credential_capture(
@@ -4393,9 +4461,13 @@ class ClaudeAccountSwitcher:
             # would overwrite a working backup (same shape as the switch
             # path's ``"wiped"`` classification).
             raise ConfigError(
-                f"The stored credential for {email} has no access or refresh "
-                f"token (Claude Code clears both after a rejected refresh). "
-                f"Nothing was changed. Log in as {email} again, then re-run."
+                authored_message(
+                    'The stored credential for {} has no access or refresh token (Claude Code '
+                    'clears both after a rejected refresh). Nothing was changed. Log in as {} '
+                    'again, then re-run.',
+                    diagnostic_id(email, email=True),
+                    diagnostic_id(email, email=True),
+                )
             )
         token = oauth.extract_access_token(creds)
         if not token:
@@ -4428,13 +4500,17 @@ class ClaudeAccountSwitcher:
             # is a one-time write, not a per-switch check.
             if seen_uuid != account_uuid:
                 raise ConfigError(
-                    f"The stored credential does not belong to {email}: the "
-                    f"token resolves to account {seen_uuid}, not {account_uuid}. "
-                    f"Nothing was changed. This happens when the config names "
-                    f"one account while the credential store still holds "
-                    f"another's token (e.g. a renamed .claude.json over a live "
-                    f"keychain item). Log in as {email} in THIS environment, "
-                    f"then re-run."
+                    authored_message(
+                        'The stored credential does not belong to {}: the token resolves to '
+                        'account {}, not {}. Nothing was changed. This happens when the config '
+                        "names one account while the credential store still holds another's token"
+                        ' (e.g. a renamed .claude.json over a live keychain item). Log in as {} '
+                        'in THIS environment, then re-run.',
+                        diagnostic_id(email, email=True),
+                        diagnostic_id(seen_uuid),
+                        diagnostic_id(account_uuid),
+                        diagnostic_id(email, email=True),
+                    )
                 )
         else:
             seen = (profile.get("email") or "").strip()
@@ -4442,12 +4518,16 @@ class ClaudeAccountSwitcher:
                 return unverified("the resolved identity carries no address")
             if seen.lower() != email.lower():
                 raise ConfigError(
-                    f"The stored credential does not belong to {email}: the "
-                    f"token resolves to {seen}. Nothing was changed. This "
-                    f"happens when the config names one account while the "
-                    f"credential store still holds another's token (e.g. a "
-                    f"renamed .claude.json over a live keychain item). Log in "
-                    f"as {email} in THIS environment, then re-run."
+                    authored_message(
+                        'The stored credential does not belong to {}: the token resolves to {}. '
+                        'Nothing was changed. This happens when the config names one account '
+                        "while the credential store still holds another's token (e.g. a renamed "
+                        '.claude.json over a live keychain item). Log in as {} in THIS '
+                        'environment, then re-run.',
+                        diagnostic_id(email, email=True),
+                        diagnostic_id(seen, email=True),
+                        diagnostic_id(email, email=True),
+                    )
                 )
         resolved_org = profile.get("organizationUuid")
         if resolved_org is None:
@@ -4463,15 +4543,18 @@ class ClaudeAccountSwitcher:
         # new login repairs either, so the message gives that one way out
         # without picking a side: Claude Code 2.1.332 stores ``oauthAccount``
         # from the new token's profile on sign-in, then saves the token.
-        seen_label = f"organization {seen_org}" if seen_org else "your personal account"
-        config_label = f"organization {org_uuid}" if org_uuid else "your personal account"
+        seen_label = authored_message("organization {}", diagnostic_id(seen_org)) if seen_org else authored_message("your personal account")
+        config_label = authored_message("organization {}", diagnostic_id(org_uuid)) if org_uuid else authored_message("your personal account")
         raise ConfigError(
-            f"The stored credential for {email} belongs to {seen_label}, "
-            f"but the config names {config_label}. Nothing was changed. "
-            f"Two accounts can share an email across organizations, and "
-            f"either the credential or the config is out of date. Log in "
-            f"again in THIS environment to the account you want to add, "
-            f"then re-run."
+            authored_message(
+                'The stored credential for {} belongs to {}, but the config names {}. Nothing was'
+                ' changed. Two accounts can share an email across organizations, and either the '
+                'credential or the config is out of date. Log in again in THIS environment to the'
+                ' account you want to add, then re-run.',
+                diagnostic_id(email, email=True),
+                seen_label,
+                config_label,
+            )
         )
 
     def _reject_live_api_key_capture(self, creds: str) -> None:
@@ -4485,8 +4568,10 @@ class ClaudeAccountSwitcher:
         """
         if looks_like_api_key(creds):
             raise ValidationError(
-                "Active login is an API-key account. Add it with "
-                "'cswap add-token sk-ant-...' instead of 'cswap add'."
+                authored_message(
+                    "Active login is an API-key account. Add it with "
+                    "'cswap add-token sk-ant-...' instead of 'cswap add'."
+                )
             )
 
     def _reject_cross_kind_collision(self, email: str, is_api_key: bool) -> None:
@@ -4512,9 +4597,14 @@ class ClaudeAccountSwitcher:
             existing_label = "API-key" if existing_kind == "api_key" else "OAuth"
             new_label = "API-key" if is_api_key else "OAuth"
             raise ValidationError(
-                f"'{email}' already exists as an {existing_label} account "
-                f"(slot {slot}); cannot add it as an {new_label} account. "
-                f"Pass a distinct --email."
+                authored_message(
+                    "'{}' already exists as an {} account (slot {}); cannot add it as an {} "
+                    'account. Pass a distinct --email.',
+                    diagnostic_id(email, email=True),
+                    diagnostic_choice(existing_label, "API-key", "OAuth", "API key", "OAuth token"),
+                    diagnostic_id(slot),
+                    diagnostic_choice(new_label, "API-key", "OAuth", "API key", "OAuth token"),
+                )
             )
 
     @staticmethod
@@ -4606,13 +4696,11 @@ class ClaudeAccountSwitcher:
         if len(matches) == 1:
             return matches[0]
 
-        details = ", ".join(
-            f"{num} [{data['accounts'][num].get('organizationName') or 'personal'}]"
-            for num in matches
-        )
         raise ConfigError(
-            f"Email '{identifier}' is ambiguous — matches accounts: {details}. "
-            f"Use account number instead (e.g., cswap --switch-to 1)."
+            authored_message(
+                "The email is ambiguous because it matches multiple accounts. "
+                "Use account number instead (e.g., cswap --switch-to 1)."
+            )
         )
 
     def _get_sequence_data_migrated(self) -> dict | None:
@@ -4721,11 +4809,11 @@ class ClaudeAccountSwitcher:
             try:
                 alias = normalize_alias(alias)
             except ValueError as e:
-                raise ValidationError(f"Invalid alias ({exception_summary(e)})") from None
+                raise ValidationError(authored_message('Invalid alias ({})', exception_summary(e))) from None
 
         identity = self._get_current_identity_triple()
         if identity is None:
-            raise ConfigError("No active Claude account found. Please log in first.")
+            raise ConfigError(authored_message("No active Claude account found. Please log in first."))
         current_email, current_org_uuid, current_account_uuid = identity
 
         # When no slot specified and account already exists, refresh credentials in place
@@ -4738,14 +4826,18 @@ class ClaudeAccountSwitcher:
                 conflict = self._alias_in_use(alias, exclude_num=account_num)
                 if conflict is not None:
                     raise ValidationError(
-                        f"Alias '{alias}' is already used by account {conflict}"
+                        authored_message(
+                            "Alias '{}' is already used by account {}",
+                            diagnostic_id(alias),
+                            diagnostic_id(conflict),
+                        )
                     )
 
             current_creds = self._read_capture_credentials()
             if current_creds is None:
-                raise CredentialReadError("Failed to read credentials for current account")
+                raise CredentialReadError(authored_message("Failed to read credentials for current account"))
             if not current_creds:
-                raise CredentialReadError("No credentials found for current account")
+                raise CredentialReadError(authored_message("No credentials found for current account"))
             self._reject_live_api_key_capture(current_creds)
             current_creds = self._reject_foreign_credential_capture(
                 current_creds, current_email, current_org_uuid,
@@ -4757,9 +4849,9 @@ class ClaudeAccountSwitcher:
             try:
                 current_config = config_path.read_text(encoding="utf-8")
             except FileNotFoundError:
-                raise ConfigError("Claude config file not found") from None
+                raise ConfigError(authored_message("Claude config file not found")) from None
             except PermissionError:
-                raise ConfigError("Permission denied reading Claude config") from None
+                raise ConfigError(authored_message("Permission denied reading Claude config")) from None
 
             # AFTER the read, because it licenses those bytes. Ahead of it, a
             # `/login` landing between the check and the read stores a config
@@ -4803,7 +4895,7 @@ class ClaudeAccountSwitcher:
 
         if slot is not None:
             if slot < 1:
-                raise ConfigError("Slot number must be >= 1")
+                raise ConfigError(authored_message("Slot number must be >= 1"))
             account_num = str(slot)
             data = self._get_sequence_data()
 
@@ -4871,15 +4963,19 @@ class ClaudeAccountSwitcher:
             conflict = self._alias_in_use(alias, exclude_num=account_num)
             if conflict is not None:
                 raise ValidationError(
-                    f"Alias '{alias}' is already used by account {conflict}"
+                    authored_message(
+                        "Alias '{}' is already used by account {}",
+                        diagnostic_id(alias),
+                        diagnostic_id(conflict),
+                    )
                 )
 
         # Read new account credentials BEFORE any destructive operations
         current_creds = self._read_capture_credentials()
         if current_creds is None:
-            raise CredentialReadError("Failed to read credentials for current account")
+            raise CredentialReadError(authored_message("Failed to read credentials for current account"))
         if not current_creds:
-            raise CredentialReadError("No credentials found for current account")
+            raise CredentialReadError(authored_message("No credentials found for current account"))
         self._reject_live_api_key_capture(current_creds)
         current_creds = self._reject_foreign_credential_capture(
             current_creds, current_email, current_org_uuid, current_account_uuid
@@ -4890,9 +4986,9 @@ class ClaudeAccountSwitcher:
         try:
             current_config = config_path.read_text(encoding="utf-8")
         except FileNotFoundError:
-            raise ConfigError("Claude config file not found") from None
+            raise ConfigError(authored_message("Claude config file not found")) from None
         except PermissionError:
-            raise ConfigError("Permission denied reading Claude config") from None
+            raise ConfigError(authored_message("Permission denied reading Claude config")) from None
 
         # Get account UUID and org fields. Read strictly, because the ownership
         # probe's network round-trip sits between the identity read this add was
@@ -4906,7 +5002,7 @@ class ClaudeAccountSwitcher:
         # window, which is the refusal the read above already makes.
         config_data = self._read_json(config_path, strict=True)
         if config_data is None:
-            raise ConfigError("Claude config file not found")
+            raise ConfigError(authored_message("Claude config file not found"))
         oauth_data = config_data.get("oauthAccount", {})
         account_uuid = oauth_data.get("accountUuid", "") or ""
         organization_uuid = oauth_data.get("organizationUuid", "") or ""
@@ -5009,19 +5105,21 @@ class ClaudeAccountSwitcher:
 
         token = token.strip()
         if not token:
-            raise ValidationError("Token cannot be empty")
+            raise ValidationError(authored_message("Token cannot be empty"))
         if looks_like_session_key(token):
             raise ValidationError(
-                "This is a claude.ai session key (sk-ant-sid...), the browser's "
-                "login cookie, and Claude Code cannot sign in with it. Use "
-                "'cswap login' to add the account through the browser, or "
-                "'claude setup-token' for a token add-token accepts."
+                authored_message(
+                    "This is a claude.ai session key (sk-ant-sid...), the browser's "
+                    "login cookie, and Claude Code cannot sign in with it. Use "
+                    "'cswap login' to add the account through the browser, or "
+                    "'claude setup-token' for a token add-token accepts."
+                )
             )
 
         is_api_key = looks_like_api_key(token)
 
         if email and not self._validate_email(email):
-            raise ValidationError(f"Invalid email format: {email}")
+            raise ValidationError(authored_message("Invalid email format"))
 
         self._setup_directories()
         self._init_sequence_file()
@@ -5068,7 +5166,10 @@ class ClaudeAccountSwitcher:
             account_num = self._find_account_slot(seq, email, "")
             if account_num is None:
                 raise ConfigError(
-                    f"Existing account metadata for {email} is inconsistent"
+                    authored_message(
+                        'Existing account metadata for {} is inconsistent',
+                        diagnostic_id(email, email=True),
+                    )
                 )
             self._write_account_credentials(account_num, email, credentials)
             self._write_account_config(account_num, email, config)
@@ -5094,7 +5195,7 @@ class ClaudeAccountSwitcher:
 
         if slot is not None:
             if slot < 1:
-                raise ConfigError("Slot number must be >= 1")
+                raise ConfigError(authored_message("Slot number must be >= 1"))
             account_num = str(slot)
             data = self._get_sequence_data()
 
@@ -5206,7 +5307,7 @@ class ClaudeAccountSwitcher:
 
     #: Printed whenever a sign-in came back as an account other than the one
     #: wanted.
-    _OTHER_ACCOUNT_HINT = (
+    _OTHER_ACCOUNT_HINT = authored_message(
         "A browser signs in the claude.ai account it already holds. To "
         "choose another, open the sign-in link in a private window or a "
         "different browser profile."
@@ -5276,37 +5377,39 @@ class ClaudeAccountSwitcher:
             try:
                 alias = normalize_alias(alias)
             except ValueError as e:
-                raise ValidationError(f"Invalid alias ({exception_summary(e)})") from None
+                raise ValidationError(authored_message('Invalid alias ({})', exception_summary(e))) from None
 
         target: str | None = None
-        target_org = target_tag = ""
+        target_org = ""
         hint = email
         if identifier is not None:
             if email is not None:
                 raise ValidationError(
-                    "--email cannot be combined with an account: the "
-                    "account's stored address is used"
+                    authored_message(
+                        "--email cannot be combined with an account: the "
+                        "account's stored address is used"
+                    )
                 )
             target, hint, target_org = self.resolve_account(identifier)
-            target_tag = self._get_display_tag(
-                hint,
-                (self._get_sequence_data() or {})
-                .get("accounts", {}).get(target, {}).get("organizationName", ""),
-                target_org,
-            )
             if self._account_kind(target) == "api_key":
                 raise ValidationError(
-                    f"Account {target} is an API key, which has no sign-in. "
-                    f"Replace the key with: cswap add-token --slot {target}"
+                    authored_message(
+                        'Account {} is an API key, which has no sign-in. Replace the key with: '
+                        'cswap add-token --slot {}',
+                        diagnostic_id(target),
+                        diagnostic_id(target),
+                    )
                 )
             if hint.endswith(TOKEN_PLACEHOLDER_DOMAIN):
                 raise ValidationError(
-                    f"Account {target} was added from a token and records no "
-                    "account to sign in as. Add the account itself with: "
-                    "cswap login"
+                    authored_message(
+                        'Account {} was added from a token and records no account to sign in as. '
+                        'Add the account itself with: cswap login',
+                        diagnostic_id(target),
+                    )
                 )
         elif email is not None and not self._validate_email(email):
-            raise ValidationError(f"Invalid email format: {email}")
+            raise ValidationError(authored_message("Invalid email format"))
 
         if not open_browser:
             signin.require_code_input()
@@ -5332,15 +5435,26 @@ class ClaudeAccountSwitcher:
         who = f"{result.email} {muted(f'[{tag}]')}"
         if email is not None and result.email.lower() != email.lower():
             raise SignInError(
-                f"You signed in as {result.email} [{tag}], not {email}. "
-                f"Nothing was changed. {self._OTHER_ACCOUNT_HINT}"
+                authored_message(
+                    'You signed in as {} [{}], not {}. Nothing was changed. {}',
+                    diagnostic_id(result.email, email=True),
+                    diagnostic_id(result.organization_uuid) if result.organization_uuid else authored_message("personal"),
+                    diagnostic_id(email, email=True),
+                    self._OTHER_ACCOUNT_HINT,
+                )
             )
         identity = (result.email, result.organization_uuid)
         if target is not None and identity != (hint, target_org):
             raise SignInError(
-                f"You signed in as {result.email} [{tag}], but Account "
-                f"{target} is {hint} [{target_tag}]. Nothing was changed. "
-                f"{self._OTHER_ACCOUNT_HINT}"
+                authored_message(
+                    'You signed in as {} [{}], but Account {} is {} [{}]. Nothing was changed. {}',
+                    diagnostic_id(result.email, email=True),
+                    diagnostic_id(result.organization_uuid) if result.organization_uuid else authored_message("personal"),
+                    diagnostic_id(target),
+                    diagnostic_id(hint, email=True),
+                    diagnostic_id(target_org) if target_org else authored_message("personal"),
+                    self._OTHER_ACCOUNT_HINT,
+                )
             )
         credentials = self._reject_foreign_credential_capture(
             result.credentials,
@@ -5408,10 +5522,13 @@ class ClaudeAccountSwitcher:
         )
         if activation_error is not None:
             raise SwitchError(
-                f"Account {account_num}'s stored login was updated, but the "
-                f"login Claude Code is using was not rewritten: "
-                f"{exception_summary(activation_error)}. Once that is resolved, run: cswap switch "
-                f"{account_num} --force"
+                authored_message(
+                    "Account {}'s stored login was updated, but the login Claude Code is using "
+                    'was not rewritten: {}. Once that is resolved, run: cswap switch {} --force',
+                    diagnostic_id(account_num),
+                    exception_summary(activation_error),
+                    diagnostic_id(account_num),
+                )
             ) from None
         for message in activation_warnings:
             warning(message)
@@ -5470,19 +5587,27 @@ class ClaudeAccountSwitcher:
         )
         if target is not None and slot != target:
             raise SignInError(
-                f"Account {target} was removed or moved while the sign-in "
-                "was open. Nothing was changed."
+                authored_message(
+                    'Account {} was removed or moved while the sign-in was open. Nothing was '
+                    'changed.',
+                    diagnostic_id(target),
+                )
             )
         stored_uuid = (
             (accounts[slot].get("uuid") or "").strip() if slot is not None else ""
         )
         if stored_uuid and result.account_uuid and stored_uuid != result.account_uuid:
             raise SignInError(
-                f"You signed in as {result.email} [{tag}], but Account {slot} "
-                "stores a different account under the same address and "
-                "organization (the account ids differ). Nothing was changed. "
-                f"If that account no longer exists, run: cswap remove {slot}, "
-                "then cswap login"
+                authored_message(
+                    'You signed in as {} [{}], but Account {} stores a different account under '
+                    'the same address and organization (the account ids differ). Nothing was '
+                    'changed. If that account no longer exists, run: cswap remove {}, then cswap '
+                    'login',
+                    diagnostic_id(result.email, email=True),
+                    diagnostic_id(result.organization_uuid) if result.organization_uuid else authored_message("personal"),
+                    diagnostic_id(slot),
+                    diagnostic_id(slot),
+                )
             )
         live = self._get_current_identity_triple()
         is_live = (
@@ -5506,7 +5631,11 @@ class ClaudeAccountSwitcher:
             conflict = self._alias_in_use(alias, exclude_num=account_num)
             if conflict is not None:
                 raise ValidationError(
-                    f"Alias '{alias}' is already used by account {conflict}"
+                    authored_message(
+                        "Alias '{}' is already used by account {}",
+                        diagnostic_id(alias),
+                        diagnostic_id(conflict),
+                    )
                 )
         self._write_account_config(account_num, result.email, result.config)
         if slot is None:
@@ -5540,7 +5669,7 @@ class ClaudeAccountSwitcher:
         """
         self._refuse_session_shell()
         if not self.sequence_file.exists():
-            raise ConfigError("No accounts are managed yet")
+            raise ConfigError(authored_message("No accounts are managed yet"))
 
         # Ensure org fields are migrated before resolving accounts
         self._get_sequence_data_migrated()
@@ -5549,7 +5678,7 @@ class ClaudeAccountSwitcher:
         if not identifier.isdigit():
             is_alias = self._find_account_by_alias(identifier) is not None
             if not is_alias and not self._validate_email(identifier):
-                raise ValidationError(f"Invalid account identifier: {identifier}")
+                raise ValidationError(authored_message("Invalid account identifier"))
 
             # For email identifiers, handle ambiguous matches interactively.
             # Aliases are unique by construction, so they never hit this.
@@ -5578,14 +5707,14 @@ class ClaudeAccountSwitcher:
         account_num = self._resolve_account_identifier(identifier)
         if not account_num:
             raise AccountNotFoundError(
-                f"No account found with identifier: {identifier}"
+                authored_message("No account found with the supplied identifier")
             )
 
         data = self._get_sequence_data()
         account_info = data.get("accounts", {}).get(account_num)
 
         if not account_info:
-            raise AccountNotFoundError(f"Account-{account_num} does not exist")
+            raise AccountNotFoundError(authored_message('Account-{} does not exist', diagnostic_id(account_num)))
 
         email = account_info.get("email")
         active_account = data.get("activeAccountNumber")
@@ -5619,8 +5748,12 @@ class ClaudeAccountSwitcher:
             desktop.remove_profile(desktop_dir)
         except OSError as e:
             raise desktop.DesktopError(
-                f"Could not delete {desktop_dir}: {exception_summary(e)}. "
-                f"Account-{account_num} was not removed."
+                authored_message(
+                    'Could not delete {}: {}. Account-{} was not removed.',
+                    desktop_dir,
+                    exception_summary(e),
+                    diagnostic_id(account_num),
+                )
             ) from None
 
         # Remove backup files
@@ -8140,7 +8273,7 @@ class ClaudeAccountSwitcher:
             ))
 
         if not self.sequence_file.exists():
-            raise ConfigError("No accounts are managed yet")
+            raise ConfigError(authored_message("No accounts are managed yet"))
 
         identity = self._get_current_account()
 
@@ -8159,7 +8292,7 @@ class ClaudeAccountSwitcher:
             if not preferred and sequence:
                 preferred = sequence[0]
             if not preferred:
-                raise ConfigError("No accounts are managed yet")
+                raise ConfigError(authored_message("No accounts are managed yet"))
 
             target = str(preferred)
             target_disabled = self._disabled_from_data(data, target)
@@ -8188,12 +8321,16 @@ class ClaudeAccountSwitcher:
                         self._account_is_switchable(str(num)) for num in sequence
                     ):
                         raise ConfigError(
-                            "No accounts remain in rotation. Re-enable one with: "
-                            "cswap enable <num|email>"
+                            authored_message(
+                                "No accounts remain in rotation. Re-enable one with: "
+                                "cswap enable <num|email>"
+                            )
                         )
                     raise ConfigError(
-                        "No managed accounts have valid stored credentials/config. "
-                        "Re-add a slot with: cswap --add-account --slot <number>"
+                        authored_message(
+                            "No managed accounts have valid stored credentials/config. "
+                            "Re-add a slot with: cswap --add-account --slot <number>"
+                        )
                     )
                 target = fallback
             op = self._perform_switch(target, emit_output=not json_output)
@@ -8505,7 +8642,7 @@ class ClaudeAccountSwitcher:
         the recovery path for a live login gone stale (e.g. after --import).
         """
         if not self.sequence_file.exists():
-            raise ConfigError("No accounts are managed yet")
+            raise ConfigError(authored_message("No accounts are managed yet"))
 
         # Ensure org fields are migrated before resolving accounts
         self._get_sequence_data_migrated()
@@ -8514,7 +8651,7 @@ class ClaudeAccountSwitcher:
         if not identifier.isdigit():
             is_alias = self._find_account_by_alias(identifier) is not None
             if not is_alias and not self._validate_email(identifier):
-                raise ValidationError(f"Invalid account identifier: {identifier}")
+                raise ValidationError(authored_message("Invalid account identifier"))
 
             # For email identifiers, handle ambiguous matches interactively —
             # except in JSON mode, where we never prompt. There we fall through
@@ -8546,12 +8683,12 @@ class ClaudeAccountSwitcher:
         target_account = self._resolve_account_identifier(identifier)
         if not target_account:
             raise AccountNotFoundError(
-                f"No account found with identifier: {identifier}"
+                authored_message("No account found with the supplied identifier")
             )
 
         data = self._get_sequence_data()
         if target_account not in data.get("accounts", {}):
-            raise AccountNotFoundError(f"Account-{target_account} does not exist")
+            raise AccountNotFoundError(authored_message('Account-{} does not exist', diagnostic_id(target_account)))
 
         # Short-circuit a no-op before mutating (issue #79). A self-switch
         # would first back up the live credentials into the target slot —
@@ -9170,13 +9307,18 @@ class ClaudeAccountSwitcher:
             # (locked / non-GUI session) — a re-add would needlessly burn the
             # stored grant.
             raise SwitchError(
-                f"Account-{account_num}'s backup is in the macOS Keychain "
-                f"but it is unreadable right now (locked or no GUI "
-                f"session). Retry from a GUI terminal; do not re-add."
+                authored_message(
+                    "Account-{}'s backup is in the macOS Keychain but it is unreadable right now "
+                    '(locked or no GUI session). Retry from a GUI terminal; do not re-add.',
+                    diagnostic_id(account_num),
+                )
             )
         raise SwitchError(
-            f"Account-{account_num} has no stored credentials. "
-            f"Re-add with: cswap --add-account --slot {account_num}"
+            authored_message(
+                'Account-{} has no stored credentials. Re-add with: cswap --add-account --slot {}',
+                diagnostic_id(account_num),
+                diagnostic_id(account_num),
+            )
         )
 
     def _refuse_session_shell(self) -> None:
@@ -9204,10 +9346,12 @@ class ClaudeAccountSwitcher:
         except ValueError:
             return
         raise SwitchError(
-            "This shell is inside a cswap run session profile "
-            "(CLAUDE_CONFIG_DIR points at it). Mutating accounts here would "
-            "operate on the wrong live store — unset CLAUDE_CONFIG_DIR "
-            "or run from a normal shell."
+            authored_message(
+                "This shell is inside a cswap run session profile "
+                "(CLAUDE_CONFIG_DIR points at it). Mutating accounts here would "
+                "operate on the wrong live store — unset CLAUDE_CONFIG_DIR "
+                "or run from a normal shell."
+            )
         )
 
     def _perform_switch(
@@ -9260,19 +9404,23 @@ class ClaudeAccountSwitcher:
             if pids or unreadable:
                 if self._session_profile_ahead(target_account, pre_email, pre_org):
                     who = (
-                        "a live session-mode Claude instance "
-                        f"(PID {', '.join(map(str, pids))})"
+                        authored_message(
+                            "a live session-mode Claude instance (PID {})", diagnostic_ids(pids)
+                        )
                         if pids
-                        else f"{unreadable} session record(s) that could not be read"
+                        else authored_message("{} session record(s) that could not be read", unreadable)
                     )
                     raise SwitchError(
-                        f"Account-{target_account} ({pre_email}) has {who}, and "
-                        "its session profile's credential has rotated past the "
-                        "stored backup: the backup is a consumed generation, and "
-                        "activating it would fail with invalid_grant on its first "
-                        "refresh. Exit the session (its credential is adopted into "
-                        "the backup once nothing runs against it), or switch to "
-                        "another account."
+                        authored_message(
+                            "Account-{} ({}) has {}, and its session profile's credential has "
+                            'rotated past the stored backup: the backup is a consumed generation,'
+                            ' and activating it would fail with invalid_grant on its first '
+                            'refresh. Exit the session (its credential is adopted into the backup'
+                            ' once nothing runs against it), or switch to another account.',
+                            diagnostic_id(target_account),
+                            diagnostic_id(pre_email, email=True),
+                            who,
+                        )
                     )
                 if pids:
                     msg = (
@@ -9302,16 +9450,19 @@ class ClaudeAccountSwitcher:
                     # generation, and proceeding would activate it silently
                     # -- the very landmine adoption exists to defuse.
                     raise SwitchError(
-                        f"Account-{target_account} ({pre_email}) has a session "
-                        "profile whose credential has rotated past the stored "
-                        "backup, and it could not be adopted into the backup: "
-                        "the profile's identity file (.claude.json) could not "
-                        "be read, or a Claude instance started against it just "
-                        "now. The backup is a consumed generation, and "
-                        "activating it would fail with invalid_grant on its "
-                        "first refresh. Re-login inside the profile "
-                        f"('cswap run {target_account}', then /login) so its "
-                        "identity is rewritten, or switch to another account."
+                        authored_message(
+                            'Account-{} ({}) has a session profile whose credential has rotated '
+                            'past the stored backup, and it could not be adopted into the backup:'
+                            " the profile's identity file (.claude.json) could not be read, or a "
+                            'Claude instance started against it just now. The backup is a '
+                            'consumed generation, and activating it would fail with invalid_grant'
+                            " on its first refresh. Re-login inside the profile ('cswap run {}', "
+                            'then /login) so its identity is rewritten, or switch to another '
+                            'account.',
+                            diagnostic_id(target_account),
+                            diagnostic_id(pre_email, email=True),
+                            diagnostic_id(target_account),
+                        )
                     )
 
         # Pre-lock identity resolution (may hit the network — must happen
@@ -9369,7 +9520,7 @@ class ClaudeAccountSwitcher:
             try:
                 original_creds = self._read_credentials()
                 if original_creds is None:
-                    raise CredentialReadError("Failed to read current credentials")
+                    raise CredentialReadError(authored_message("Failed to read current credentials"))
                 if not original_creds:
                     # An empty read (e.g. a macOS Keychain `security` timeout,
                     # which returns "" rather than raising) must NOT be written
@@ -9377,14 +9528,16 @@ class ClaudeAccountSwitcher:
                     # its stored credential. Fail the switch; the backup stays
                     # intact and the caller can retry once the Keychain settles.
                     raise CredentialReadError(
-                        "Current account credential is empty (Keychain unreadable?); "
-                        "refusing to overwrite its backup"
+                        authored_message(
+                            "Current account credential is empty (Keychain unreadable?); "
+                            "refusing to overwrite its backup"
+                        )
                     )
                 original_config = config_path.read_text(encoding="utf-8")
             except FileNotFoundError:
-                raise ConfigError("Claude config file not found") from None
+                raise ConfigError(authored_message("Claude config file not found")) from None
             except PermissionError:
-                raise ConfigError("Permission denied reading Claude config") from None
+                raise ConfigError(authored_message("Permission denied reading Claude config")) from None
 
             transaction = SwitchTransaction(
                 original_credentials=original_creds,
@@ -9594,8 +9747,12 @@ class ClaudeAccountSwitcher:
 
                 if not target_config:
                     raise SwitchError(
-                        f"Account-{target_account} has no stored config backup. "
-                        f"Re-add with: cswap --add-account --slot {target_account}"
+                        authored_message(
+                            'Account-{} has no stored config backup. Re-add with: cswap '
+                            '--add-account --slot {}',
+                            diagnostic_id(target_account),
+                            diagnostic_id(target_account),
+                        )
                     )
 
                 # Step 3: Activate target account - credentials
@@ -9612,7 +9769,7 @@ class ClaudeAccountSwitcher:
                 oauth_section = target_config_data.get("oauthAccount")
 
                 if not oauth_section:
-                    raise SwitchError("Invalid oauthAccount in backup")
+                    raise SwitchError(authored_message("Invalid oauthAccount in backup"))
 
                 # `is not None`, not truthiness — same conflation the direct-
                 # activation branch above (:6148-6165) already guards
@@ -9652,13 +9809,16 @@ class ClaudeAccountSwitcher:
                     if success:
                         self._logger.info("Rollback successful")
                         raise SwitchError(
-                            f"Switch failed and was rolled back: {exception_summary(e)}"
+                            authored_message('Switch failed and was rolled back: {}', exception_summary(e))
                         ) from None
                     else:
                         self._logger.error("Rollback failed!")
                         raise SwitchError(
-                            f"Switch failed and rollback also failed: {exception_summary(e)}. "
-                            f"Manual recovery may be needed."
+                            authored_message(
+                                'Switch failed and rollback also failed: {}. Manual recovery may '
+                                'be needed.',
+                                exception_summary(e),
+                            )
                         ) from None
                 raise
 
@@ -9725,16 +9885,20 @@ class ClaudeAccountSwitcher:
         target_config = self._read_account_config(target_account, target_email)
         if not target_config:
             raise SwitchError(
-                f"Account-{target_account} has no stored config backup. "
-                f"Re-add with: cswap --add-account --slot {target_account}"
+                authored_message(
+                    'Account-{} has no stored config backup. Re-add with: cswap --add-account '
+                    '--slot {}',
+                    diagnostic_id(target_account),
+                    diagnostic_id(target_account),
+                )
             )
         try:
             target_config_data = json.loads(target_config)
         except json.JSONDecodeError as exc:
-            raise SwitchError(f"Invalid backup config: {exception_summary(exc)}") from None
+            raise SwitchError(authored_message('Invalid backup config: {}', exception_summary(exc))) from None
         target_oauth = target_config_data.get("oauthAccount")
         if not target_oauth:
-            raise SwitchError("Invalid oauthAccount in backup")
+            raise SwitchError(authored_message("Invalid oauthAccount in backup"))
 
         # Snapshot live state so a mid-operation failure can be
         # undone, config identity or not: a wiped or half-written
@@ -9749,7 +9913,7 @@ class ClaudeAccountSwitcher:
         rollback_creds: str | None = self._read_credentials()
         if rollback_creds is None:
             raise CredentialReadError(
-                "Cannot snapshot live credentials before activation"
+                authored_message("Cannot snapshot live credentials before activation")
             )
         if current_identity is None:
             # Fresh machine: normalize "" so the stash, composer, and
@@ -9762,7 +9926,7 @@ class ClaudeAccountSwitcher:
                 )
             except OSError as e:
                 raise ConfigError(
-                    f"Cannot snapshot live config before activation: {exception_summary(e)}"
+                    authored_message('Cannot snapshot live config before activation: {}', exception_summary(e))
                 ) from None
 
         # Invariant II (issue #117): this path skips the backup step,
@@ -9784,9 +9948,11 @@ class ClaudeAccountSwitcher:
             except Exception as e:
                 if not force_activate:
                     raise SwitchError(
-                        "Could not preserve the live credential before "
-                        f"activation (safety-copy write failed: {exception_summary(e)}); "
-                        "aborting rather than destroying it"
+                        authored_message(
+                            'Could not preserve the live credential before activation '
+                            '(safety-copy write failed: {}); aborting rather than destroying it',
+                            exception_summary(e),
+                        )
                     ) from None
                 msg = (
                     "Could not preserve the replaced live credential "
@@ -9976,23 +10142,23 @@ class ClaudeAccountSwitcher:
             elif bad:
                 unreadable[d.name] = bad
         if live:
-            details = "; ".join(
-                f"{name} (PID {', '.join(map(str, pids))})"
-                for name, pids in live.items()
-            )
+            details = diagnostic_ids(pid for pids in live.values() for pid in pids)
             raise SessionError(
-                f"Live session-mode Claude instance(s) found: {details}. "
-                "Exit them first, then retry --purge."
+                authored_message(
+                    'Live session-mode Claude instance(s) found: {}. Exit them first, then retry '
+                    '--purge.',
+                    details,
+                )
             )
         if unreadable:
-            details = "; ".join(
-                f"{name} ({n} record(s))" for name, n in unreadable.items()
-            )
+            details = len(unreadable)
             raise SessionError(
-                f"Session records that could not be read: {details}. Whether a "
-                "Claude instance is live cannot be determined, and purging "
-                "would pull a live profile out from under it. Repair or remove "
-                "them, then retry --purge."
+                authored_message(
+                    'Session records that could not be read: {}. Whether a Claude instance is '
+                    'live cannot be determined, and purging would pull a live profile out from '
+                    'under it. Repair or remove them, then retry --purge.',
+                    details,
+                )
             )
 
         # The same for Claude Desktop windows opened with `cswap desktop`:

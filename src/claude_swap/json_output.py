@@ -12,7 +12,7 @@ import math
 from datetime import datetime, timezone
 
 from claude_swap import oauth, pace, subscription
-from claude_swap.diagnostics import exception_summary, public_error_message
+from claude_swap.diagnostics import diagnostic_status, exception_summary, public_error_message
 from claude_swap.models import AccountPolicy
 from claude_swap.poll_policy import parse_reset_ts
 
@@ -341,7 +341,7 @@ def usage_failure_fields(
     already explains the null ``usage``, so nothing is added to it."""
     if status != "unavailable" or not last_error:
         return {}
-    out = {"usageError": last_error}
+    out = {"usageError": diagnostic_status(last_error)}
     if backoff_until is not None:
         out["usageRetryAt"] = _timestamp(backoff_until)
     return out

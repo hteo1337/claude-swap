@@ -326,13 +326,14 @@ def test_install_names_the_lingering_predecessor_when_bootstrap_fails(tmp_path):
                 launch_agent.install(home=tmp_path, program=PROGRAM, uid=UID, backup_dir=tmp_path)
 
 
-def test_install_raises_with_launchctl_detail_when_bootstrap_fails(tmp_path):
+def test_install_raises_with_launchctl_status_when_bootstrap_fails(tmp_path):
     with patch.object(launch_agent.subprocess, "run") as run:
         run.side_effect = _router(
             {"print": _completed(1), "bootstrap": _completed(5, stderr="Input/output error")}
         )
-        with pytest.raises(ClaudeSwitchError, match="Input/output error"):
+        with pytest.raises(ClaudeSwitchError, match="exit 5") as error:
             launch_agent.install(home=tmp_path, program=PROGRAM, uid=UID, backup_dir=tmp_path)
+        assert "Input/output error" not in str(error.value)
 
 
 def test_install_refuses_off_macos(tmp_path):
@@ -382,8 +383,9 @@ def test_uninstall_removes_a_plist_that_was_never_bootstrapped(tmp_path):
 def test_uninstall_raises_when_bootout_fails_and_the_service_stays_loaded(tmp_path):
     with patch.object(launch_agent.subprocess, "run") as run:
         run.side_effect = _router({"print": _completed(0), "bootout": _completed(3, stderr="in use")})
-        with pytest.raises(ClaudeSwitchError, match="in use"):
+        with pytest.raises(ClaudeSwitchError, match="exit 3") as error:
             launch_agent.uninstall(home=tmp_path, uid=UID, backup_dir=tmp_path)
+        assert "in use" not in str(error.value)
 
 
 def test_uninstall_tolerates_a_bootout_race_that_already_unloaded_it(tmp_path):

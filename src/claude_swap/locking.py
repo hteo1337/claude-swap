@@ -13,6 +13,7 @@ if sys.platform == "win32":
 else:
     import fcntl
 
+from claude_swap.diagnostics import authored_message
 from claude_swap.exceptions import LockError
 
 
@@ -80,7 +81,7 @@ class FileLock:
 
     def __enter__(self) -> FileLock:
         if not self.acquire():
-            raise LockError("Failed to acquire lock - another instance may be running")
+            raise LockError(authored_message("Failed to acquire lock - another instance may be running"))
         return self
 
     def __exit__(self, *args) -> None:

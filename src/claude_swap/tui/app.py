@@ -17,7 +17,7 @@ from textual.binding import Binding
 from textual.reactive import reactive
 from textual.worker import WorkerState
 
-from claude_swap.diagnostics import exception_summary
+from claude_swap.diagnostics import diagnostic_worker, exception_summary, public_error_message
 from claude_swap import printer
 from claude_swap.models import AccountSnapshot, AccountsSnapshot, org_tag_shown
 from claude_swap.snapshot_source import account_identity
@@ -129,7 +129,7 @@ class CswapApp(App):
         generation = self._next_refresh_generation()
         self._update_refresh_status()
         self.run_worker(
-            partial(self._refresh_blocking, generation, "normal", full, False),
+            diagnostic_worker(partial(self._refresh_blocking, generation, "normal", full, False)),
             thread=True,
             group="refresh-normal",
             exit_on_error=False,
@@ -143,7 +143,7 @@ class CswapApp(App):
         generation = self._next_refresh_generation()
         self._update_refresh_status()
         self.run_worker(
-            partial(self._refresh_blocking, generation, "store", False, True),
+            diagnostic_worker(partial(self._refresh_blocking, generation, "store", False, True)),
             thread=True,
             group="refresh-store",
             exit_on_error=False,
@@ -230,7 +230,7 @@ class CswapApp(App):
             else:
                 self._store_refreshing = False
             self._update_refresh_status()
-            msg = str(event.worker.error)
+            msg = public_error_message(event.worker.error)
             if msg != self._last_refresh_error:
                 self._last_refresh_error = msg
                 lane = "store refresh" if event.worker.group == "refresh-store" else "refresh"
@@ -239,10 +239,10 @@ class CswapApp(App):
                 )
         elif event.worker.group == "action":
             self.busy = False
-            self.notify(f"Action failed: {event.worker.error}", severity="error")
+            self.notify(f"Action failed: {public_error_message(event.worker.error)}", severity="error")
         elif event.worker.group == "engine":
             self.notify(
-                f"Auto-switch engine stopped: {event.worker.error}",
+                f"Auto-switch engine stopped: {public_error_message(event.worker.error)}",
                 severity="error",
             )
 
@@ -254,7 +254,7 @@ class CswapApp(App):
             return
         self.busy = True
         self.run_worker(
-            partial(self._action_blocking, label, fn, show_output),
+            diagnostic_worker(partial(self._action_blocking, label, fn, show_output)),
             thread=True,
             group="action",
             exit_on_error=False,

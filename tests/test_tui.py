@@ -16,9 +16,11 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
+from claude_swap.diagnostics import authored_message
 from claude_swap.autoswitch import NoSwitchEvent, SwitchEvent
 from claude_swap.json_output import USAGE_API_KEY, USAGE_TOKEN_EXPIRED
 from claude_swap.models import AccountSnapshot, AccountsSnapshot
@@ -792,7 +794,7 @@ class TestRunAction:
         from claude_swap.exceptions import ClaudeSwitchError
 
         def fn():
-            raise ClaudeSwitchError("boom")
+            raise ClaudeSwitchError(authored_message("boom"))
 
         result = tui_data.run_action(fn)
         assert not result.ok
@@ -820,6 +822,42 @@ class TestRunAction:
 
 @pytest.mark.asyncio
 class TestDashboard:
+    async def test_switch_worker_does_not_render_raw_credential_error(
+        self, tmp_path, temp_home, mock_claude_config, sample_sequence_data, monkeypatch,
+    ):
+        from claude_swap.switcher import ClaudeAccountSwitcher
+
+        from claude_swap.models import Platform
+
+        switcher = ClaudeAccountSwitcher()
+        switcher.platform = Platform.LINUX
+        switcher._setup_directories()
+        switcher._write_json(switcher.sequence_file, sample_sequence_data)
+        target = sample_sequence_data["accounts"]["2"]["email"]
+        switcher._write_account_credentials("2", target, '{"claudeAiOauth":{"accessToken":"fake-target"}}')
+        switcher._write_account_config("2", target, json.dumps({"oauthAccount": {"emailAddress": target}}))
+        marker = "synthetic-live-credential-read-marker"
+        read = MagicMock(side_effect=OSError(marker))
+        monkeypatch.setattr(switcher, "_read_credentials", read)
+
+        fake = FakeSwitcher([make_account(1, active=True), make_account(2)], tmp_path)
+        monkeypatch.setattr(fake, "switch_to", switcher.switch_to)
+        app = make_app(fake)
+        notifications = []
+        monkeypatch.setattr(app, "notify", lambda message, **kwargs: notifications.append(message))
+        async with app.run_test(size=(100, 32)) as pilot:
+            await settle(pilot)
+            app.do_switch("2")
+            for _ in range(20):
+                await pilot.pause(0.02)
+                if not app.busy:
+                    break
+            outputs = notifications + [getattr(app.screen, "_output", "")]
+            assert not app.busy
+            assert read.called
+            assert all(marker not in text for text in outputs), outputs
+            assert any("OSError" in text for text in outputs), outputs
+
     async def test_panel_shows_active_full_and_others_mini(self, tmp_path):
         fake = FakeSwitcher(
             [

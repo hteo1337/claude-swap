@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
+from claude_swap.diagnostics import authored_message
 from claude_swap import oauth
 from claude_swap.exceptions import ConfigError, SwitchError
 from claude_swap.json_output import (
@@ -158,7 +159,7 @@ class TestJsonHelpers:
         assert usage_fields(None) == ("unavailable", None)
 
     def test_error_envelope_shape(self):
-        env = error_envelope(SwitchError("boom"))
+        env = error_envelope(SwitchError(authored_message("boom")))
         assert env == {
             "schemaVersion": SCHEMA_VERSION,
             "error": {"type": "SwitchError", "message": "boom"},

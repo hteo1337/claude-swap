@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from claude_swap.diagnostics import authored_message
 from claude_swap import __version__
 from claude_swap import cli
 from claude_swap.credentials import ActiveCredentials
@@ -1517,7 +1518,7 @@ class TestRunCommand:
             ):
                 from claude_swap.exceptions import SessionError
 
-                raise SessionError("boom")
+                raise SessionError(authored_message("boom"))
 
         with patch("claude_swap.session.SessionManager", FailingSessionManager), \
              patch("claude_swap.cli.ClaudeAccountSwitcher",
@@ -1803,7 +1804,7 @@ class TestJsonOutputCli:
              patch.object(sys, "argv", ["claude-swap", "--status", "--json"]), \
              patch("os.geteuid", return_value=1000, create=True), \
              patch("claude_swap.update_check.check_for_update", return_value=None):
-            switcher_cls.return_value.status.side_effect = ConfigError("nope")
+            switcher_cls.return_value.status.side_effect = ConfigError(authored_message("nope"))
             with pytest.raises(SystemExit) as excinfo:
                 cli.main()
 
@@ -1867,6 +1868,34 @@ def test_forced_switch_failure_omits_raw_write_error(
         message = captured.err
     assert expected in message and "OSError" in message
     assert marker not in captured.out + captured.err
+
+
+@pytest.mark.parametrize("field", ["version", "email", "number"])
+def test_malformed_import_does_not_render_rejected_credential_object(
+    temp_home, tmp_path, monkeypatch, capsys, field,
+):
+    from claude_swap.transfer import FORMAT_VERSION
+
+    marker = "synthetic-import-refresh-marker"
+    credential = {"claudeAiOauth": {"refreshToken": marker}}
+    row = {
+        "number": 2, "email": "target@example.com",
+        "config": {"oauthAccount": {"emailAddress": "target@example.com"}},
+        "credentials": credential,
+    }
+    envelope = {"version": FORMAT_VERSION, "accounts": [row]}
+    (envelope if field == "version" else row)[field] = credential
+    source = tmp_path / "import.json"
+    source.write_text(json.dumps(envelope), encoding="utf-8")
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(sys, "argv", ["cswap", "import", str(source)])
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    assert marker not in captured.err + captured.out
+    assert "Error:" in captured.err
 
 
 class TestAutoCommand:
@@ -2085,7 +2114,7 @@ class TestAutoCommand:
         from claude_swap.exceptions import ConfigError
 
         with patch("claude_swap.cli.ClaudeAccountSwitcher",
-                   side_effect=ConfigError("nope")), \
+                   side_effect=ConfigError(authored_message("nope"))), \
              patch.object(sys, "argv", ["claude-swap", "auto", "--once"]):
             with pytest.raises(SystemExit) as excinfo:
                 cli.main()
@@ -2244,7 +2273,7 @@ class TestDesktopCommand:
             cli._desktop_command(["9"])
         assert exc.value.code == 1
         with patch.object(
-            desktop, "open_window", side_effect=desktop.DesktopError("no app")
+            desktop, "open_window", side_effect=desktop.DesktopError(authored_message("no app"))
         ):
             with pytest.raises(SystemExit) as exc:
                 cli._desktop_command(["2"])

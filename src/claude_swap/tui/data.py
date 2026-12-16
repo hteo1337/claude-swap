@@ -22,7 +22,6 @@ from typing import Callable
 
 from claude_swap.diagnostics import public_error_message
 from claude_swap import oauth, printer, usage_store
-from claude_swap.exceptions import ClaudeSwitchError
 from claude_swap.snapshot_source import SnapshotSource
 from claude_swap.switcher import last_seen_note, sentinel_note
 
@@ -71,12 +70,10 @@ def run_action(fn: Callable[[], dict | None]) -> ActionResult:
         ), contextlib.redirect_stderr(buf):
             try:
                 payload = fn()
-            except ClaudeSwitchError as e:
-                print(f"Error: {public_error_message(e)}")
-                return ActionResult(False, buf.getvalue())
             except EOFError:
-                print("Error: interactive input is not available here.")
-                return ActionResult(False, buf.getvalue())
+                return ActionResult(False, "Error: interactive input is not available here.")
+            except Exception as e:
+                return ActionResult(False, f"Error: {public_error_message(e)}")
     finally:
         sys.stdin = saved_stdin
     return ActionResult(

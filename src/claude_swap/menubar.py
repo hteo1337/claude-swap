@@ -30,7 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import ClassVar
 
-from claude_swap.diagnostics import exception_summary, public_error_message
+from claude_swap.diagnostics import authored_message, exception_summary, public_error_message
 from claude_swap import launch_agent, oauth, pace
 from claude_swap.exceptions import ClaudeSwitchError, CredentialReadError
 from claude_swap.fsutil import atomic_write_text
@@ -246,7 +246,8 @@ class EngineStoppedEvent:
     error: str | None = None
 
     def human(self) -> str:
-        return self.error or "the engine loop ended on its own"
+        return (public_error_message(self.error) if self.error is not None
+                else "the engine loop ended on its own")
 
 
 def engine_exit_applies(current, stopped) -> bool:
@@ -756,8 +757,10 @@ def run(switcher) -> int:
         # missing extra — the failure lands here at call time. Raise the
         # error type the CLI already renders cleanly instead of a traceback.
         raise ClaudeSwitchError(
-            "Menu bar mode requires 'rumps'. "
-            "Install with: pip install 'claude-swap[menubar]'"
+            authored_message(
+                "Menu bar mode requires 'rumps'. "
+                "Install with: pip install 'claude-swap[menubar]'"
+            )
         ) from None
 
     from claude_swap import app_bundle

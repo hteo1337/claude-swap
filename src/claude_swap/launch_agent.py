@@ -59,7 +59,7 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
-from claude_swap.diagnostics import exception_summary
+from claude_swap.diagnostics import authored_message, exception_summary
 from claude_swap.exceptions import ClaudeSwitchError
 from claude_swap.fsutil import atomic_write_bytes
 
@@ -128,7 +128,7 @@ _SPAWN_TIMEOUT_SECONDS = 2.0
 def _require_macos() -> None:
     if sys.platform != "darwin":
         raise ClaudeSwitchError(
-            "The menu bar service is only available on macOS."
+            authored_message("The menu bar service is only available on macOS.")
         )
 
 
@@ -366,7 +366,7 @@ def _launchctl(*args: str) -> subprocess.CompletedProcess:
             check=False,
         )
     except FileNotFoundError:  # pragma: no cover - launchctl is in the base OS
-        raise ClaudeSwitchError("launchctl not found; is this macOS?") from None
+        raise ClaudeSwitchError(authored_message("launchctl not found; is this macOS?")) from None
 
 
 def _wait_until_unloaded(
@@ -567,13 +567,12 @@ def status(
 def _bootstrap(target_plist: Path, label: str, uid: int | None, settled: bool) -> None:
     booted = _launchctl("bootstrap", domain_target(uid), str(target_plist))
     if booted.returncode != 0:
-        detail = (booted.stderr or booted.stdout or "").strip()
-        if not settled:
-            detail = f"{detail}; the previous instance was still shutting down".lstrip("; ")
-        raise ClaudeSwitchError(
-            f"launchctl bootstrap failed (exit {booted.returncode})"
-            + (f": {detail}" if detail else "")
+        hint = authored_message("") if settled else authored_message(
+            "; the previous instance was still shutting down"
         )
+        raise ClaudeSwitchError(authored_message(
+            "launchctl bootstrap failed (exit {}){}", booted.returncode, hint,
+        ))
 
 
 def _reload(target_plist: Path, label: str, uid: int | None) -> None:
@@ -597,10 +596,9 @@ def kickstart(
     args = ["kickstart", *(["-k"] if restart else []), service_target(label, uid)]
     kicked = _launchctl(*args)
     if kicked.returncode != 0:
-        detail = (kicked.stderr or kicked.stdout or "").strip()
         raise ClaudeSwitchError(
-            f"launchctl kickstart failed (exit {kicked.returncode})"
-            + (f": {detail}" if detail else "")
+            authored_message('launchctl kickstart failed (exit {})', kicked.returncode)
+
         )
 
 
@@ -786,10 +784,9 @@ def uninstall(
     if was_loaded:
         booted_out = _launchctl("bootout", service_target(label, uid))
         if booted_out.returncode != 0 and is_loaded(label, uid):
-            detail = (booted_out.stderr or booted_out.stdout or "").strip()
             raise ClaudeSwitchError(
-                f"launchctl bootout failed (exit {booted_out.returncode})"
-                + (f": {detail}" if detail else "")
+                authored_message('launchctl bootout failed (exit {})', booted_out.returncode)
+
             )
 
     cleared_override = False

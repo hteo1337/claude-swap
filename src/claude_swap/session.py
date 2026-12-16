@@ -73,7 +73,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn
 
-from claude_swap.diagnostics import exception_summary
+from claude_swap.diagnostics import authored_message, diagnostic_id, exception_summary
 from claude_swap import macos_keychain, spawn
 from claude_swap.claude_locks import proper_lockfile
 from claude_swap.exceptions import (
@@ -533,8 +533,12 @@ def read_config_dir_credentials(
             except macos_keychain.KEYCHAIN_ERRORS as e:
                 if strict_keychain:
                     raise CredentialReadError(
-                        f"Keychain entry for profile {config_dir} is unreadable "
-                        f"(locked or busy) — unlock the keychain and retry: {exception_summary(e)}"
+                        authored_message(
+                            'Keychain entry for profile {} is unreadable (locked or busy) — '
+                            'unlock the keychain and retry: {}',
+                            config_dir,
+                            exception_summary(e),
+                        )
                     ) from None
                 break  # best-effort read: the plaintext seed is the next-best truth
             if creds:
@@ -821,7 +825,7 @@ class SessionManager:
         claude_bin = shutil.which("claude")
         if not claude_bin:
             raise SessionError(
-                "'claude' was not found on PATH. Install Claude Code first."
+                authored_message("'claude' was not found on PATH. Install Claude Code first.")
             )
         # Resolved here for the fast path below, which never reaches
         # setup_session. setup_session is then handed the request, not the
@@ -875,12 +879,14 @@ class SessionManager:
         if current is not None and current == (email, org_uuid) and not signed_out:
             if require_session:
                 raise SessionError(
-                    f"Account-{account_num} ({email}) is the active default "
-                    "login, so this launch would run plain claude on the "
-                    "default login rather than in a session profile (a "
-                    "second copy of the active credential would drift). "
-                    "Switch the default login to another account first, "
-                    "or run `claude` directly."
+                    authored_message(
+                        'Account-{} ({}) is the active default login, so this launch would run '
+                        'plain claude on the default login rather than in a session profile (a '
+                        'second copy of the active credential would drift). Switch the default '
+                        'login to another account first, or run `claude` directly.',
+                        diagnostic_id(account_num),
+                        diagnostic_id(email, email=True),
+                    )
                 )
             print(
                 dimmed(
@@ -1079,7 +1085,7 @@ class SessionManager:
         claude_bin = shutil.which("claude")
         if not claude_bin:
             raise SessionError(
-                "'claude' was not found on PATH. Install Claude Code first."
+                authored_message("'claude' was not found on PATH. Install Claude Code first.")
             )
         self._exec(claude_bin, claude_args, env=dict(os.environ))
 
@@ -1110,21 +1116,29 @@ class SessionManager:
         """
         if self.switcher._account_kind(account_num) == "api_key":
             raise SessionError(
-                f"Account-{account_num} ({email}) is an API-key account; "
-                "'cswap run' (session mode) does not support API-key accounts yet. "
-                "Use 'cswap --switch-to' to make it your default login instead."
+                authored_message(
+                    "Account-{} ({}) is an API-key account; 'cswap run' (session mode) does not "
+                    "support API-key accounts yet. Use 'cswap --switch-to' to make it your "
+                    'default login instead.',
+                    diagnostic_id(account_num),
+                    diagnostic_id(email, email=True),
+                )
             )
 
     @staticmethod
     def _account_changed_error(identifier: str, email: str) -> SessionError:
         """The refusal to launch another account than the launch settled on."""
-        where = f"slot {identifier}" if identifier.isdigit() else f"'{identifier}'"
+        where = (authored_message("slot {}", diagnostic_id(identifier))
+                 if identifier.isdigit() else authored_message("the supplied identifier"))
         return SessionError(
-            f"The account this launch settled on ({email}) is not what "
-            f"{where} names now. The accounts changed while the launch was "
-            "being prepared, for example by `cswap swap` or `cswap move` in "
-            "another terminal. Nothing was launched. Check `cswap list`, "
-            "then run the command again."
+            authored_message(
+                'The account this launch settled on ({}) is not what {} names now. The accounts '
+                'changed while the launch was being prepared, for example by `cswap swap` or '
+                '`cswap move` in another terminal. Nothing was launched. Check `cswap list`, then'
+                ' run the command again.',
+                diagnostic_id(email, email=True),
+                where,
+            )
         )
 
     def _resolve_expecting(
@@ -1259,18 +1273,23 @@ class SessionManager:
                 # credentials is correct because nothing was spent.
                 if outcome.stashed:
                     raise SessionError(
-                        f"Account-{account_num}'s refreshed credential could "
-                        f"not be stored, so the backup still holds a spent "
-                        f"grant. The successor is stashed — please retry, and "
-                        f"the next run adopts it automatically."
+                        authored_message(
+                            "Account-{}'s refreshed credential could not be stored, so the backup"
+                            ' still holds a spent grant. The successor is stashed — please retry,'
+                            ' and the next run adopts it automatically.',
+                            diagnostic_id(account_num),
+                        )
                     )
                 raise SessionError(
-                    f"Account-{account_num}'s refreshed credential could "
-                    f"neither be stored nor stashed, so the backup holds a "
-                    f"spent grant and the successor is gone. Fix the storage "
-                    f"failure first; retrying before that spends nothing but "
-                    f"earns a strike. If the slot strikes, log in again and "
-                    f"re-add it: cswap --add-account --slot {account_num}"
+                    authored_message(
+                        "Account-{}'s refreshed credential could neither be stored nor stashed, "
+                        'so the backup holds a spent grant and the successor is gone. Fix the '
+                        'storage failure first; retrying before that spends nothing but earns a '
+                        'strike. If the slot strikes, log in again and re-add it: cswap '
+                        '--add-account --slot {}',
+                        diagnostic_id(account_num),
+                        diagnostic_id(account_num),
+                    )
                 )
             if outcome.error == "live-login":
                 # The gate declined because the live login holds this same
@@ -1346,17 +1365,24 @@ class SessionManager:
                 verdict = "valid"
             if verdict in ("unknown", "unreachable"):
                 raise SessionError(
-                    f"Session profile for Account-{account_num} ({email}) could "
-                    f"not be verified: `claude auth status` did not run or did "
-                    f"not answer. The profile is left in place — check that "
-                    f"`claude` is on PATH, then retry."
+                    authored_message(
+                        'Session profile for Account-{} ({}) could not be verified: `claude auth '
+                        'status` did not run or did not answer. The profile is left in place — '
+                        'check that `claude` is on PATH, then retry.',
+                        diagnostic_id(account_num),
+                        diagnostic_id(email, email=True),
+                    )
                 )
             if verdict != "valid":
                 self._cleanup_failed_session(session_dir)
                 raise SessionError(
-                    f"Session profile for Account-{account_num} ({email}) failed "
-                    f"validation. Log in with that account and re-add it: "
-                    f"cswap --add-account --slot {account_num}"
+                    authored_message(
+                        'Session profile for Account-{} ({}) failed validation. Log in with that '
+                        'account and re-add it: cswap --add-account --slot {}',
+                        diagnostic_id(account_num),
+                        diagnostic_id(email, email=True),
+                        diagnostic_id(account_num),
+                    )
                 )
         # Lock released here, before any exec.
 
@@ -1412,13 +1438,20 @@ class SessionManager:
                 # Third copy of the switch path's message; same reason not to
                 # send the user to a re-add over a locked Keychain.
                 raise SessionError(
-                    f"Account-{account_num}'s backup is in the macOS Keychain "
-                    f"but it is unreadable right now (locked or no GUI "
-                    f"session). Retry from a GUI terminal; do not re-add."
+                    authored_message(
+                        "Account-{}'s backup is in the macOS Keychain but it is unreadable right "
+                        'now (locked or no GUI session). Retry from a GUI terminal; do not '
+                        're-add.',
+                        diagnostic_id(account_num),
+                    )
                 )
             raise SessionError(
-                f"Account-{account_num} has no stored credentials. "
-                f"Re-add with: cswap --add-account --slot {account_num}"
+                authored_message(
+                    'Account-{} has no stored credentials. Re-add with: cswap --add-account '
+                    '--slot {}',
+                    diagnostic_id(account_num),
+                    diagnostic_id(account_num),
+                )
             )
 
         # The pre-lock refresh (see run(): the consume gate must not run
@@ -1434,8 +1467,12 @@ class SessionManager:
         oauth_account = config_data.get("oauthAccount")
         if not oauth_account:
             raise SessionError(
-                f"Account-{account_num} has no stored config backup. "
-                f"Re-add with: cswap --add-account --slot {account_num}"
+                authored_message(
+                    'Account-{} has no stored config backup. Re-add with: cswap --add-account '
+                    '--slot {}',
+                    diagnostic_id(account_num),
+                    diagnostic_id(account_num),
+                )
             )
 
         session_dir.mkdir(parents=True, exist_ok=True)
@@ -1470,10 +1507,13 @@ class SessionManager:
         """The refusal to copy the live login into a session profile: two
         Claude Codes on one refresh token invalidate each other."""
         return SessionError(
-            f"Account-{account_num}'s stored login is the live login right "
-            f"now, so a session would be a second copy of the same login. "
-            f"Run 'cswap --switch-to {account_num}' so cswap treats it as the "
-            f"active account, then start claude normally."
+            authored_message(
+                "Account-{}'s stored login is the live login right now, so a session would be a "
+                "second copy of the same login. Run 'cswap --switch-to {}' so cswap treats it as "
+                'the active account, then start claude normally.',
+                diagnostic_id(account_num),
+                diagnostic_id(account_num),
+            )
         )
 
     @staticmethod

@@ -83,6 +83,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from claude_swap.diagnostics import authored_message, diagnostic_id
 from claude_swap import oauth
 from claude_swap.exceptions import SignInError
 from claude_swap.locking import FileLock
@@ -167,10 +168,12 @@ def require_code_input(fd: int = 0) -> None:
     """
     if not _can_carry_code(fd):
         raise SignInError(
-            "There is nowhere to paste the sign-in code: standard input is "
-            "not a terminal or a pipe. Run cswap login in a terminal, or add "
-            "--browser to finish in the default browser (one already logged "
-            "in to claude.ai signs in that account)."
+            authored_message(
+                "There is nowhere to paste the sign-in code: standard input is "
+                "not a terminal or a pipe. Run cswap login in a terminal, or add "
+                "--browser to finish in the default browser (one already logged "
+                "in to claude.ai signs in that account)."
+            )
         )
 
 
@@ -193,21 +196,23 @@ def run(
     claude_bin = shutil.which("claude")
     if not claude_bin:
         raise SignInError(
-            "'claude' was not found on PATH. Install Claude Code first."
+            authored_message("'claude' was not found on PATH. Install Claude Code first.")
         )
     lock = FileLock(backup_dir / ".signin.lock")
     if not lock.acquire(timeout=0):
         raise SignInError(
-            "Another cswap login is in progress. Finish or cancel it first."
+            authored_message("Another cswap login is in progress. Finish or cancel it first.")
         )
     scratch = scratch_dir(backup_dir)
     try:
         if not _remove_scratch(scratch):
             raise SignInError(
-                "Could not clear what an earlier sign-in left behind: the "
-                f"directory {scratch} or, on macOS, its Keychain item. A "
-                "locked or busy Keychain is the usual cause. Retry, and "
-                "remove the directory if it is still there."
+                authored_message(
+                    'Could not clear what an earlier sign-in left behind: the directory {} or, on'
+                    ' macOS, its Keychain item. A locked or busy Keychain is the usual cause. '
+                    'Retry, and remove the directory if it is still there.',
+                    scratch,
+                )
             )
         scratch.mkdir(mode=0o700, parents=True)
         # Claude Code writes to the same output. When that is not a terminal,
@@ -226,8 +231,7 @@ def run(
             return None
         if returncode != 0:
             raise SignInError(
-                f"Claude Code's sign-in did not complete (exit {returncode}). "
-                "Nothing was changed."
+                authored_message("Claude Code's sign-in did not complete (exit {}). Nothing was changed.", returncode)
             )
         return _read_sign_in(scratch)
     finally:
@@ -245,8 +249,10 @@ def _read_sign_in(scratch: Path) -> SignIn:
     email = account.get("emailAddress") if isinstance(account, dict) else None
     if not email:
         raise SignInError(
-            "Claude Code finished the sign-in without recording an account. "
-            "Nothing was changed."
+            authored_message(
+                "Claude Code finished the sign-in without recording an account. "
+                "Nothing was changed."
+            )
         )
     # The exact string exported as CLAUDE_CONFIG_DIR: the Keychain item's name
     # is a hash of it.
@@ -254,9 +260,11 @@ def _read_sign_in(scratch: Path) -> SignIn:
     tokens = oauth.extract_oauth_data(credentials) if credentials else None
     if not tokens or not tokens.get("accessToken") or not tokens.get("refreshToken"):
         raise SignInError(
-            f"Claude Code finished the sign-in for {email} but stored no "
-            "subscription login (a Console sign-in stores an API key instead). "
-            "Nothing was changed."
+            authored_message(
+                'Claude Code finished the sign-in for {} but stored no subscription login (a '
+                'Console sign-in stores an API key instead). Nothing was changed.',
+                diagnostic_id(email, email=True),
+            )
         )
     return SignIn(
         email=email,

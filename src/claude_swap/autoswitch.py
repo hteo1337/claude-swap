@@ -52,7 +52,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import ClassVar
 
-from claude_swap.diagnostics import exception_summary
+from claude_swap.diagnostics import (
+    authored_message,
+    diagnostic_status,
+    exception_summary,
+    public_error_message,
+)
 from claude_swap import oauth, poll_policy
 from claude_swap.exceptions import ClaudeSwitchError
 from claude_swap.json_output import SCHEMA_VERSION, USAGE_TOKEN_EXPIRED
@@ -94,14 +99,19 @@ _logger = logging.getLogger("claude-swap")
 # message is only ever emitted when NO candidate freshened, so naming the real
 # cause of the only slot that had one beats "(network?)".
 _SYSTEMIC_MESSAGES = {
-    "store-unmirrored": "CLAUDE_SECURESTORAGE_CONFIG_DIR is set — unset it or "
-                        "run cswap from a normal shell",
-    "invalid_client": "cswap's OAuth client was rejected — systemic, not this "
-                      "account",
-    "stash-unreadable": "a stashed successor is unreadable — unlock the "
-                        "keychain or fix the file, then retry; "
-                        "`cswap unclaimed` inspects it",
-    "consume-busy": "another cswap surface holds the slot — retries next pass",
+    "store-unmirrored": authored_message(
+        "CLAUDE_SECURESTORAGE_CONFIG_DIR is set — unset it or run cswap from a normal shell"
+    ),
+    "invalid_client": authored_message(
+        "cswap's OAuth client was rejected — systemic, not this account"
+    ),
+    "stash-unreadable": authored_message(
+        "a stashed successor is unreadable — unlock the keychain or fix the file, "
+        "then retry; `cswap unclaimed` inspects it"
+    ),
+    "consume-busy": authored_message(
+        "another cswap surface holds the slot — retries next pass"
+    ),
 }
 # Insertion order IS the precedence order, so the remedy and its rank cannot
 # drift apart.
@@ -307,7 +317,7 @@ class PollEvent(AutoSwitchEvent):
         if h is not None:
             return f"{100 - h:.0f}%"
         err = self.fetch_errors.get(num)
-        return f"? ({err})" if err else "?"
+        return f"? ({diagnostic_status(err)})" if err else "?"
 
     def human(self) -> str:
         if self.active is None:
@@ -332,7 +342,7 @@ class PollEvent(AutoSwitchEvent):
             used = f"{100 - h:.0f}% used"
         else:
             err = self.fetch_errors.get(str(num))
-            used = f"usage unknown ({err})" if err else "usage unknown"
+            used = f"usage unknown ({diagnostic_status(err)})" if err else "usage unknown"
         others = ", ".join(
             f"#{n}: {self._describe(n)}"
             for n in self.headroom
@@ -457,10 +467,10 @@ class ErrorEvent(AutoSwitchEvent):
     transient: bool = True
 
     def _fields(self) -> dict:
-        return {"message": self.message, "transient": self.transient}
+        return {"message": public_error_message(self.message), "transient": self.transient}
 
     def human(self) -> str:
-        return f"error: {self.message}" + (" (will retry)" if self.transient else "")
+        return f"error: {public_error_message(self.message)}" + (" (will retry)" if self.transient else "")
 
 
 @dataclass(frozen=True)
@@ -1226,7 +1236,7 @@ class AutoSwitchEngine:
                 threshold=thresholds[current],
                 weekly_threshold=settings.weekly_threshold,
                 fetch_errors={
-                    num: entry.last_error
+                    num: diagnostic_status(entry.last_error)
                     for num, entry in entries.items()
                     if usage.get(num) is None and entry.last_error
                 },
@@ -1795,9 +1805,9 @@ class AutoSwitchEngine:
         if systemic or transient_failure:
             self._emit(
                 ErrorEvent(
-                    message="could not freshen: " + _SYSTEMIC_MESSAGES[systemic]
+                    message=authored_message("could not freshen: {}", _SYSTEMIC_MESSAGES[systemic])
                     if systemic
-                    else "could not freshen any candidate (network?)",
+                    else authored_message("could not freshen any candidate (network?)"),
                     transient=True,
                 )
             )

@@ -39,14 +39,14 @@ def normalize_alias(name: str) -> str:
     if not normalized:
         raise ValueError("alias cannot be empty")
     if normalized.isdigit():
-        raise ValueError(f"alias '{name}' cannot be purely numeric (reserved for slot numbers)")
+        raise ValueError("alias cannot be purely numeric (reserved for slot numbers)")
     if normalized.startswith("-"):
         raise ValueError(
-            f"alias '{name}' cannot start with '-' (would be read as a command flag)"
+            "alias cannot start with '-' (would be read as a command flag)"
         )
     if not _ALIAS_RE.match(normalized):
         raise ValueError(
-            f"alias '{name}' may only contain letters, digits, '-', '_', and '.'"
+            "alias may only contain letters, digits, '-', '_', and '.'"
         )
     return normalized
 
@@ -89,18 +89,18 @@ def normalize_account_threshold(value: object) -> float:
         f"must be between {ACCOUNT_THRESHOLD_MIN:g} and {ACCOUNT_THRESHOLD_MAX:g}"
     )
     if isinstance(value, bool) or not isinstance(value, (int, float, str)):
-        raise ValueError(f"threshold {range_text}, got {value!r}")
+        raise ValueError(f"threshold {range_text}")
     if isinstance(value, str):
         try:
             pct = float(value.strip())
         except ValueError:
-            raise ValueError(f"threshold {range_text}, got {value!r}") from None
+            raise ValueError(f"threshold {range_text}") from None
     else:
         pct = float(value)
     # NaN fails every comparison and infinity passes the lower bound, so both
     # are rejected by name rather than left to the range test to catch by luck.
     if math.isnan(pct) or math.isinf(pct):
-        raise ValueError(f"threshold {range_text}, got {value!r}")
+        raise ValueError(f"threshold {range_text}")
     if not ACCOUNT_THRESHOLD_MIN <= pct <= ACCOUNT_THRESHOLD_MAX:
         raise ValueError(f"threshold {range_text}, got {pct:g}")
     return pct

@@ -35,7 +35,13 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from claude_swap.diagnostics import exception_summary
+from claude_swap.diagnostics import (
+    authored_message,
+    diagnostic_choice,
+    diagnostic_id,
+    diagnostic_ids,
+    exception_summary,
+)
 from claude_swap.exceptions import ConfigError
 from claude_swap.fsutil import atomic_write_text, publish_target
 
@@ -319,17 +325,18 @@ class UnrecognizedKey:
     suggestion: str | None = None
 
     def describe(self) -> str:
-        # The key is the file's own text, so it is quoted: a stray space or a
-        # newline in it stays visible and on one line.
+        # Display only bounded setting identifiers from the file.
         if self.suggestion is None:
             hint = ""
         elif self.suggestion == self.dotted:
             section, _, key = self.dotted.partition(".")
-            hint = f"; it belongs inside {section!r} as {key!r}"
+            hint = f"; it belongs inside '{section}' as '{key}'"
         else:
             hint = f"; did you mean {self.suggestion}?"
+        key = self.dotted
+        shown = key if len(key) <= 64 and diagnostic_id(key.strip(" ")) else "unknown"
         return (
-            f"{self.dotted!r} is not a key this version reads, "
+            f"'{shown}' is not a key this version reads, "
             f"so it has no effect{hint}"
         )
 
@@ -415,8 +422,8 @@ def _clamped(settings: AutoSwitchSettings) -> AutoSwitchSettings:
                 parsed = _BOOL_WORDS.get(value.strip().lower())
                 if parsed is None:
                     _logger.warning(
-                        "settings.json: %s expects a boolean, got %r; using %r",
-                        spec.dotted, value, spec.default,
+                        "settings.json: %s expects a boolean, got %s; using %s",
+                        spec.dotted, type(value).__name__, spec.default,
                     )
                     parsed = spec.default
                 kwargs[spec.field] = parsed
@@ -429,8 +436,8 @@ def _clamped(settings: AutoSwitchSettings) -> AutoSwitchSettings:
         else:  # choice
             if value not in spec.choices:
                 _logger.warning(
-                    "settings.json: unsupported %s %r; using %r",
-                    spec.dotted, value, spec.default,
+                    "settings.json: unsupported value type for %s (%s); using %s",
+                    spec.dotted, type(value).__name__, spec.default,
                 )
                 value = spec.default
             kwargs[spec.field] = value
@@ -560,8 +567,8 @@ def load_claude_settings(backup_root: Path) -> ClaudeSettings:
     value = section.get("disableAccountDialog", default.disable_account_dialog)
     if not isinstance(value, bool):
         _logger.warning(
-            "settings.json: claude.disableAccountDialog %r is not true or false; using %r",
-            value, default.disable_account_dialog,
+            "settings.json: claude.disableAccountDialog expects a boolean, got %s; using %s",
+            type(value).__name__, default.disable_account_dialog,
         )
         return default
     return ClaudeSettings(disable_account_dialog=value)
@@ -621,11 +628,11 @@ def apply_disable_account_dialog(claude_settings: Path, disable: bool) -> bool:
     file is Claude Code's and nothing locks it, so cswap edits it when the
     user asks and at no other time.
     """
-    remedy = "fix it and run this again"
+    remedy = authored_message("fix it and run this again")
     raw = _read_raw_for_write(claude_settings, remedy=remedy)
     env = raw.get("env")
     if env is not None and not isinstance(env, dict):
-        raise ConfigError(f'{claude_settings}: "env" is not a JSON object; {remedy}')
+        raise ConfigError(authored_message('{}: "env" is not a JSON object; {}', claude_settings, remedy))
     if disable:
         if env is not None and env.get(CLAUDE_DISABLE_ACCOUNT_DIALOG_ENV) == "1":
             return False
@@ -647,7 +654,7 @@ def apply_disable_account_dialog(claude_settings: Path, disable: bool) -> bool:
         text = json.dumps(raw, indent=2, ensure_ascii=False) + "\n"
         atomic_write_text(claude_settings, text, mode=mode)
     except (OSError, UnicodeEncodeError) as e:
-        raise ConfigError(f"could not write {claude_settings}: {exception_summary(e)}") from None
+        raise ConfigError(authored_message('could not write {}: {}', claude_settings, exception_summary(e))) from None
     return True
 
 
@@ -692,8 +699,8 @@ def load_ui_settings(backup_root: Path) -> UiSettings:
         value = section.get(spec.json_key, spec.default)
         if value not in spec.choices:
             _logger.warning(
-                "settings.json: unsupported %s %r; using %r",
-                spec.dotted, value, spec.default,
+                "settings.json: unsupported value type for %s (%s); using %s",
+                spec.dotted, type(value).__name__, spec.default,
             )
             value = spec.default
         fields[spec.field] = value
@@ -776,8 +783,8 @@ def load_usage_settings(backup_root: Path) -> UsageSettings:
         value = section.get(json_key, fallback)
         if not isinstance(value, bool):
             _logger.warning(
-                "settings.json: usage.%s must be true or false, got %r; "
-                "using %r", json_key, value, fallback,
+                "settings.json: usage.%s must be true or false, got %s; "
+                "using %s", json_key, type(value).__name__, fallback,
             )
             value = fallback
         values[field] = value
@@ -803,8 +810,11 @@ def setting_spec(dotted_key: str) -> SettingSpec:
     spec = SETTING_SPECS.get(dotted_key)
     if spec is None:
         raise ConfigError(
-            f"unknown setting '{dotted_key}'\n"
-            f"Valid keys: {', '.join(SETTING_SPECS)}"
+            authored_message(
+                'unknown setting\n'
+                'Valid keys: {}',
+                diagnostic_ids(SETTING_SPECS),
+            )
         )
     return spec
 
@@ -827,22 +837,27 @@ def parse_setting_value(spec: SettingSpec, raw_value: str):
         parsed = _BOOL_WORDS.get(raw_value.strip().lower())
         if parsed is None:
             raise ConfigError(
-                f"{spec.dotted} expects true or false (or 1/0, yes/no), "
-                f"got '{raw_value}'"
+                authored_message(
+                    '{} expects true or false (or 1/0, yes/no), received an invalid value',
+                    diagnostic_id(spec.dotted),
+                )
             )
         return parsed
     if spec.kind == "choice":
         if raw_value not in spec.choices:
             raise ConfigError(
-                f"{spec.dotted} must be one of: {', '.join(spec.choices)}"
+                authored_message('{} must be one of: {}', diagnostic_id(spec.dotted), diagnostic_ids(spec.choices))
             )
         return raw_value
     if spec.kind == "string":
         value = raw_value.strip()
         if not value:
             raise ConfigError(
-                f"{spec.dotted} expects a non-empty value; use "
-                f"'cswap config unset {spec.dotted}' to clear it"
+                authored_message(
+                    "{} expects a non-empty value; use 'cswap config unset {}' to clear it",
+                    diagnostic_id(spec.dotted),
+                    diagnostic_id(spec.dotted),
+                )
             )
         return value
     try:
@@ -852,17 +867,21 @@ def parse_setting_value(spec: SettingSpec, raw_value: str):
         # An optional number has no spelling for "unset" here; point at the
         # command that clears it instead of leaving "none" as a dead end.
         hint = (
-            f"; use 'cswap config unset {spec.dotted}' to clear it"
+            authored_message("; use 'cswap config unset {}' to clear it", diagnostic_id(spec.dotted))
             if spec.default is None
-            else ""
+            else authored_message("")
         )
         raise ConfigError(
-            f"{spec.dotted} expects {noun}, got '{raw_value}'{hint}"
+            authored_message(
+                '{} expects {}{}',
+                diagnostic_id(spec.dotted),
+                diagnostic_choice(noun, "an integer", "a number"),
+                hint,
+            )
         ) from None
     if not spec.lo <= value <= spec.hi:
         raise ConfigError(
-            f"{spec.dotted} must be between {format_setting_value(spec.lo)} "
-            f"and {format_setting_value(spec.hi)}"
+            authored_message('{} must be between {:g} and {:g}', diagnostic_id(spec.dotted), spec.lo, spec.hi)
         )
     return value
 
@@ -879,7 +898,7 @@ def format_setting_value(value) -> str:
 
 
 def _read_raw_for_write(
-    path: Path, *, remedy: str = "fix or delete it before changing settings"
+    path: Path, *, remedy: str = authored_message("fix or delete it before changing settings")
 ) -> dict:
     """Raw read for the config write path: a corrupt file errors, never {}.
 
@@ -893,13 +912,13 @@ def _read_raw_for_write(
     except FileNotFoundError:
         return {}
     except (OSError, UnicodeDecodeError) as e:
-        raise ConfigError(f"could not read {path}: {exception_summary(e)}") from None
+        raise ConfigError(authored_message('could not read {}: {}', path, exception_summary(e))) from None
     try:
         raw = json.loads(text.strip() or "{}")  # a touched, empty file is {}
     except json.JSONDecodeError as e:
-        raise ConfigError(f"{path} is not valid JSON ({exception_summary(e)}); {remedy}") from None
+        raise ConfigError(authored_message('{} is not valid JSON ({}); {}', path, exception_summary(e), remedy)) from None
     if not isinstance(raw, dict):
-        raise ConfigError(f"{path} is not a JSON object; {remedy}")
+        raise ConfigError(authored_message('{} is not a JSON object; {}', path, remedy))
     return raw
 
 

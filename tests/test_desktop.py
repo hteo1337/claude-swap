@@ -345,7 +345,8 @@ class TestStart:
         with pytest.raises(desktop.DesktopError) as caught:
             desktop._start_mac(tmp_path)
         assert desktop.DOWNLOAD_URL in str(caught.value)
-        assert "Unable to find application" in str(caught.value)
+        assert "exit 1" in str(caught.value)
+        assert "Unable to find application" not in str(caught.value)
 
 
 class TestFolderFacts:

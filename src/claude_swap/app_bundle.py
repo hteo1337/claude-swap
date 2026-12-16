@@ -259,15 +259,14 @@ def interpreter_error(python: Path) -> str | None:
     try:
         proc = subprocess.run(
             [str(python), "-P", "-c", "import claude_swap"],
-            capture_output=True,
-            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             timeout=30,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return exception_summary(exc)
     if proc.returncode != 0:
-        lines = (proc.stderr or proc.stdout).strip().splitlines()
-        return lines[-1] if lines else f"exit status {proc.returncode}"
+        return f"exit status {proc.returncode}"
     return None
 
 

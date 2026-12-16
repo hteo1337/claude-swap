@@ -13,6 +13,8 @@ import sys
 import time
 from pathlib import Path
 
+from claude_swap.diagnostics import public_error_message
+
 # ANSI escape codes -- structural, theme-independent
 _RESET = "\033[0m"
 _BOLD = "\033[1m"
@@ -188,19 +190,23 @@ def yellowed(text: str) -> str:
 # --- Line printers (call print() internally) ---
 
 
-def error(msg: str) -> None:
+def _diagnostic_line(message: str | BaseException) -> str:
+    return public_error_message(message) if isinstance(message, BaseException) else message
+
+
+def error(msg: str | BaseException) -> None:
     """Print an error message (red) to stderr."""
-    print(_style(msg, _pal("red")), file=sys.stderr)
+    print(_style(_diagnostic_line(msg), _pal("red")), file=sys.stderr)
 
 
-def warning(msg: str, *, file=None) -> None:
+def warning(msg: str | BaseException, *, file=None) -> None:
     """Print a warning message (yellow).
 
     ``file`` routes it elsewhere than stdout — stderr for anything a
     long-running process emits, since stderr stays line-buffered when it is
     redirected to a file and stdout does not.
     """
-    print(_style(msg, _pal("yellow")), file=file)
+    print(_style(_diagnostic_line(msg), _pal("yellow")), file=file)
 
 
 # --- Display helpers for process detection ---
