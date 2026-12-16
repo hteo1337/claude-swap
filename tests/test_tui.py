@@ -21,7 +21,6 @@ from unittest.mock import MagicMock
 import pytest
 
 from claude_swap.diagnostics import authored_message
-from claude_swap.diagnostics import authored_message
 from claude_swap.autoswitch import NoSwitchEvent, SwitchEvent
 from claude_swap.json_output import USAGE_API_KEY, USAGE_TOKEN_EXPIRED
 from claude_swap.models import AccountSnapshot, AccountsSnapshot
@@ -325,7 +324,7 @@ class TestFormatting:
 
         for sentinel, note in SENTINEL_NOTES.items():
             assert tui_data.sentinel_label(sentinel) == note
-        assert tui_data.sentinel_label("unknown state") == "unknown state"
+        assert tui_data.sentinel_label("sk-ant-oat01-synthetic-sentinel-marker") == "usage unavailable"
 
     def test_sentinel_card_shows_last_seen_like_cswap_list(self):
         # A sentinel is a live overlay — the entry can still carry the last
@@ -2137,3 +2136,12 @@ def test_tui_diagnostics_discard_unmarked_notification_and_captured_output(tmp_p
     assert marker in result.output
     assert result.diagnostics == ("Safe action warning",)
     assert notifications == ["Diagnostic message omitted", "Authored status"]
+
+
+def test_tui_usage_rows_bound_cached_model_names():
+    from claude_swap.tui.widgets import usage_rows
+
+    marker = "sk-ant-oat01-synthetic-tui-model-marker"
+    usage = {"scoped": [{"name": marker, "pct": 71.0}, {"name": "Fable", "pct": 72.0}]}
+    labels = [row[0] for row in usage_rows(usage, now=0)]
+    assert labels == ["<redacted>", "Fable"]

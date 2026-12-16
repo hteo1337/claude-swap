@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
+from claude_swap.json_output import public_model_name
 from claude_swap import oauth, pace
 
 RowKind = Literal["spend", "window", "passed", "rejected"]
@@ -108,12 +109,12 @@ def build_usage_rows(usage: dict, fetched_at: float | None = None) -> list[Usage
         )
     for w in usage.get("scoped") or []:
         if oauth.window_reset_passed(w):
-            rows.append(_passed_row(w["name"], w))
+            rows.append(_passed_row(public_model_name(w["name"]), w))
             continue
         # Per-model weekly limits (e.g. Fable). Flag ones at/over the limit so a
         # maxed model, the usual reason to switch, stands out.
         marker = "  (!)" if w["pct"] >= 100 else _pace_marker(w, fetched_at)
-        rows.append(_window_row(w["name"], w, w["pct"], marker, now))
+        rows.append(_window_row(public_model_name(w["name"]), w, w["pct"], marker, now))
     rejected = usage.get("rejected")
     if isinstance(rejected, dict):
         # A refused header probe (setup-tokens): at its limit until it ends.

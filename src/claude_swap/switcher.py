@@ -298,9 +298,12 @@ def sentinel_note(sentinel: str, account_num: str | int | None = None) -> str:
     account's address on the sign-in page; without a number it still repairs
     the account once the browser signs that account in.
     """
-    note = SENTINEL_NOTES.get(sentinel, sentinel)
+    note = diagnostic_choice(SENTINEL_NOTES.get(sentinel), *SENTINEL_NOTES.values())
+    if note is None:
+        display = diagnostic_data(sentinel)
+        return authored_message("usage unavailable") if display == "<redacted>" else display
     if sentinel == USAGE_RELOGIN_REQUIRED and account_num is not None:
-        return f"{note} {account_num}"
+        return authored_message("{} {}", note, diagnostic_id(account_num))
     return note
 
 

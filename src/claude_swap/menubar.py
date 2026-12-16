@@ -343,7 +343,7 @@ def _set_tooltip(item, text: str) -> None:
     """Attach ``text`` as the row's hover tooltip; NSMenuItem carries one natively."""
     ns_item = getattr(item, "_menuitem", None)
     if ns_item is not None and hasattr(ns_item, "setToolTip_"):
-        ns_item.setToolTip_(text)
+        ns_item.setToolTip_(diagnostic_data(text, limit=512))
 
 
 def usage_summary(
@@ -356,7 +356,7 @@ def usage_summary(
     window that's meaningfully ahead of pace (issue #125), never the 5h one.
     """
     if isinstance(usage, str):
-        return menu_note(usage)
+        return menu_note(diagnostic_data(usage, limit=512))
     if usage is None:
         return "usage unavailable"
     if now is None:

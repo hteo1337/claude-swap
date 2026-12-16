@@ -15,6 +15,7 @@ from rich.text import Text
 from textual.widgets import ListItem, Static
 
 from claude_swap import oauth, pace, subscription
+from claude_swap.json_output import public_model_name
 from claude_swap.diagnostics import diagnostic_data, diagnostic_email, diagnostic_status
 from claude_swap.json_output import USAGE_API_KEY, USAGE_RELOGIN_REQUIRED
 from claude_swap.models import AccountSnapshot
@@ -136,7 +137,7 @@ def usage_rows(
             ))
     for window in last_good.get("scoped") or []:
         if oauth.window_reset_passed(window, now):
-            rows.append((window["name"], None, *_passed_reset_parts(window, now)))
+            rows.append((public_model_name(window["name"]), None, *_passed_reset_parts(window, now)))
             continue
         pct = float(window["pct"])
         suffix, suffix_full = _reset_parts(window, now)
@@ -149,7 +150,7 @@ def usage_rows(
             if marker:
                 suffix = f"{suffix}  {marker}" if suffix else marker
                 suffix_full = f"{suffix_full}  {marker}" if suffix_full else marker
-        rows.append((window["name"], pct, suffix, suffix_full))
+        rows.append((public_model_name(window["name"]), pct, suffix, suffix_full))
     rejected = last_good.get("rejected")
     if isinstance(rejected, dict):
         # A refused setup-token probe: at its limit until the refusal ends,
@@ -412,7 +413,7 @@ def mini_account_text(
                 text.append(" (ahead)", style=palette.sev_warn)
         parts += 1
     maxed = [
-        w["name"]
+        public_model_name(w["name"])
         for w in (last_good.get("scoped") or [] if isinstance(last_good, dict) else [])
         if float(w["pct"]) >= 100 and not oauth.window_reset_passed(w, now)
     ]
