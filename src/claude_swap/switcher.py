@@ -763,17 +763,17 @@ class ClaudeAccountSwitcher:
             self._logger.warning(f"Invalid JSON in {path}")
             if strict:
                 raise ConfigError(
-                    f"{path} exists but could not be parsed ({e}). Repair or "
+                    f"{path} exists but could not be parsed ({exception_summary(e)}). Repair or "
                     "move it, then retry — refusing to overwrite it unread."
-                ) from e
+                ) from None
             return None
         except OSError as e:
             self._logger.warning(f"Could not read {path}: {exception_summary(e)}")
             if strict:
                 raise ConfigError(
-                    f"{path} exists but could not be read ({e}). Fix what is "
+                    f"{path} exists but could not be read ({exception_summary(e)}). Fix what is "
                     "blocking the read, then retry."
-                ) from e
+                ) from None
             return None
         if not isinstance(data, dict):
             self._logger.warning(
@@ -832,8 +832,8 @@ class ClaudeAccountSwitcher:
         except OSError as e:
             raise SwitchError(
                 f"{path} could not be parsed and the salvage copy failed "
-                f"({e}); aborting rather than destroying it"
-            )
+                f"({exception_summary(e)}); aborting rather than destroying it"
+            ) from None
         msg = (
             f"{path.name} could not be parsed — a copy was kept at "
             f"{salvage.name}"
@@ -860,7 +860,7 @@ class ClaudeAccountSwitcher:
         try:
             content = json.dumps(data, indent=2, allow_nan=False)
         except ValueError as e:
-            raise ConfigError(f"Generated invalid JSON: {e}")
+            raise ConfigError(f"Generated invalid JSON: {exception_summary(e)}") from None
         atomic_write_text(path, content)
 
     # -- credential storage (delegates to CredentialStore) ----------------
@@ -1332,7 +1332,7 @@ class ClaudeAccountSwitcher:
         try:
             normalized = normalize_alias(alias)
         except ValueError as e:
-            raise ValidationError(str(e)) from e
+            raise ValidationError(f"Invalid alias ({exception_summary(e)})") from None
 
         self._get_sequence_data_migrated()
         account_num = self._resolve_account_identifier(identifier)
@@ -1452,13 +1452,13 @@ class ClaudeAccountSwitcher:
             )
         try:
             adopted = self._adopt_stashed_successor(account_num, email, creds)
-        except CredentialReadError as e:
+        except CredentialReadError:
             raise ConfigError(
                 "The logins set aside by earlier refreshes could not be read, "
                 f"so whether Account-{account_num} has a newer login waiting "
                 "cannot be told. Nothing was changed. Retry once they are "
                 "readable again, or see `cswap unclaimed`."
-            ) from e
+            ) from None
         return adopted or creds
 
     def _ensure_no_refresh_in_flight(self, account_num: str, action: str) -> None:
@@ -1490,9 +1490,9 @@ class ClaudeAccountSwitcher:
         except OSError as e:
             raise ConfigError(
                 f"Account-{account_num}'s refresh lock could not be opened "
-                f"({e.strerror or e}), so whether its stored login is being "
+                f"({exception_summary(e)}), so whether its stored login is being "
                 "refreshed cannot be told. Nothing was changed."
-            ) from e
+            ) from None
         if not free:
             raise LockError(
                 f"Account-{account_num}'s stored login is being refreshed "
@@ -1741,7 +1741,7 @@ class ClaudeAccountSwitcher:
                             f"and may be the only surviving copy. Verify both "
                             f"accounts still work (`cswap list`), then delete "
                             f"the file and retry."
-                        )
+                        ) from None
                     with os.fdopen(fd, "w", encoding="utf-8") as fh:
                         fd = -1  # the file object owns the descriptor now
                         fh.write(content)
@@ -1752,8 +1752,8 @@ class ClaudeAccountSwitcher:
         except OSError as e:
             abort()
             raise ConfigError(
-                f"Could not stage swap material, nothing was changed: {e}"
-            )
+                f"Could not stage swap material, nothing was changed: {exception_summary(e)}"
+            ) from None
         except BaseException:
             # A Ctrl-C reaches neither handler above, and the caller never
             # receives the dict to clean up: same policy. A leftover would
@@ -4721,7 +4721,7 @@ class ClaudeAccountSwitcher:
             try:
                 alias = normalize_alias(alias)
             except ValueError as e:
-                raise ValidationError(str(e)) from e
+                raise ValidationError(f"Invalid alias ({exception_summary(e)})") from None
 
         identity = self._get_current_identity_triple()
         if identity is None:
@@ -4757,9 +4757,9 @@ class ClaudeAccountSwitcher:
             try:
                 current_config = config_path.read_text(encoding="utf-8")
             except FileNotFoundError:
-                raise ConfigError("Claude config file not found")
+                raise ConfigError("Claude config file not found") from None
             except PermissionError:
-                raise ConfigError("Permission denied reading Claude config")
+                raise ConfigError("Permission denied reading Claude config") from None
 
             # AFTER the read, because it licenses those bytes. Ahead of it, a
             # `/login` landing between the check and the read stores a config
@@ -4890,9 +4890,9 @@ class ClaudeAccountSwitcher:
         try:
             current_config = config_path.read_text(encoding="utf-8")
         except FileNotFoundError:
-            raise ConfigError("Claude config file not found")
+            raise ConfigError("Claude config file not found") from None
         except PermissionError:
-            raise ConfigError("Permission denied reading Claude config")
+            raise ConfigError("Permission denied reading Claude config") from None
 
         # Get account UUID and org fields. Read strictly, because the ownership
         # probe's network round-trip sits between the identity read this add was
@@ -5276,7 +5276,7 @@ class ClaudeAccountSwitcher:
             try:
                 alias = normalize_alias(alias)
             except ValueError as e:
-                raise ValidationError(str(e)) from e
+                raise ValidationError(f"Invalid alias ({exception_summary(e)})") from None
 
         target: str | None = None
         target_org = target_tag = ""
@@ -5410,9 +5410,9 @@ class ClaudeAccountSwitcher:
             raise SwitchError(
                 f"Account {account_num}'s stored login was updated, but the "
                 f"login Claude Code is using was not rewritten: "
-                f"{activation_error} Once that is resolved, run: cswap switch "
+                f"{exception_summary(activation_error)}. Once that is resolved, run: cswap switch "
                 f"{account_num} --force"
-            ) from activation_error
+            ) from None
         for message in activation_warnings:
             warning(message)
         print(f"{accent('Updated credentials')} for Account {account_num} ({who}).")
@@ -5619,9 +5619,9 @@ class ClaudeAccountSwitcher:
             desktop.remove_profile(desktop_dir)
         except OSError as e:
             raise desktop.DesktopError(
-                f"Could not delete {desktop_dir}: {e}. "
+                f"Could not delete {desktop_dir}: {exception_summary(e)}. "
                 f"Account-{account_num} was not removed."
-            ) from e
+            ) from None
 
         # Remove backup files
         self._delete_account_files(account_num, email)
@@ -9382,9 +9382,9 @@ class ClaudeAccountSwitcher:
                     )
                 original_config = config_path.read_text(encoding="utf-8")
             except FileNotFoundError:
-                raise ConfigError("Claude config file not found")
+                raise ConfigError("Claude config file not found") from None
             except PermissionError:
-                raise ConfigError("Permission denied reading Claude config")
+                raise ConfigError("Permission denied reading Claude config") from None
 
             transaction = SwitchTransaction(
                 original_credentials=original_creds,
@@ -9653,13 +9653,13 @@ class ClaudeAccountSwitcher:
                         self._logger.info("Rollback successful")
                         raise SwitchError(
                             f"Switch failed and was rolled back: {exception_summary(e)}"
-                        )
+                        ) from None
                     else:
                         self._logger.error("Rollback failed!")
                         raise SwitchError(
                             f"Switch failed and rollback also failed: {exception_summary(e)}. "
                             f"Manual recovery may be needed."
-                        )
+                        ) from None
                 raise
 
         # Lock released. Safe to do network I/O and let persist callbacks
@@ -9731,7 +9731,7 @@ class ClaudeAccountSwitcher:
         try:
             target_config_data = json.loads(target_config)
         except json.JSONDecodeError as exc:
-            raise SwitchError(f"Invalid backup config: {exc}")
+            raise SwitchError(f"Invalid backup config: {exception_summary(exc)}") from None
         target_oauth = target_config_data.get("oauthAccount")
         if not target_oauth:
             raise SwitchError("Invalid oauthAccount in backup")
@@ -9762,8 +9762,8 @@ class ClaudeAccountSwitcher:
                 )
             except OSError as e:
                 raise ConfigError(
-                    f"Cannot snapshot live config before activation: {e}"
-                )
+                    f"Cannot snapshot live config before activation: {exception_summary(e)}"
+                ) from None
 
         # Invariant II (issue #117): this path skips the backup step,
         # so the live credential it replaces would otherwise have no
@@ -9787,7 +9787,7 @@ class ClaudeAccountSwitcher:
                         "Could not preserve the live credential before "
                         f"activation (safety-copy write failed: {exception_summary(e)}); "
                         "aborting rather than destroying it"
-                    )
+                    ) from None
                 msg = (
                     "Could not preserve the replaced live credential "
                     f"(safety-copy write failed: {exception_summary(e)}) — proceeding "

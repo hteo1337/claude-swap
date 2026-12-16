@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable
 
+from claude_swap.diagnostics import public_error_message
 from claude_swap import oauth, printer, usage_store
 from claude_swap.exceptions import ClaudeSwitchError
 from claude_swap.snapshot_source import SnapshotSource
@@ -71,7 +72,7 @@ def run_action(fn: Callable[[], dict | None]) -> ActionResult:
             try:
                 payload = fn()
             except ClaudeSwitchError as e:
-                print(f"Error: {e}")
+                print(f"Error: {public_error_message(e)}")
                 return ActionResult(False, buf.getvalue())
             except EOFError:
                 print("Error: interactive input is not available here.")

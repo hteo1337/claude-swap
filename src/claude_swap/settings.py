@@ -647,7 +647,7 @@ def apply_disable_account_dialog(claude_settings: Path, disable: bool) -> bool:
         text = json.dumps(raw, indent=2, ensure_ascii=False) + "\n"
         atomic_write_text(claude_settings, text, mode=mode)
     except (OSError, UnicodeEncodeError) as e:
-        raise ConfigError(f"could not write {claude_settings}: {e}") from e
+        raise ConfigError(f"could not write {claude_settings}: {exception_summary(e)}") from None
     return True
 
 
@@ -893,11 +893,11 @@ def _read_raw_for_write(
     except FileNotFoundError:
         return {}
     except (OSError, UnicodeDecodeError) as e:
-        raise ConfigError(f"could not read {path}: {e}") from e
+        raise ConfigError(f"could not read {path}: {exception_summary(e)}") from None
     try:
         raw = json.loads(text.strip() or "{}")  # a touched, empty file is {}
     except json.JSONDecodeError as e:
-        raise ConfigError(f"{path} is not valid JSON ({e}); {remedy}") from e
+        raise ConfigError(f"{path} is not valid JSON ({exception_summary(e)}); {remedy}") from None
     if not isinstance(raw, dict):
         raise ConfigError(f"{path} is not a JSON object; {remedy}")
     return raw

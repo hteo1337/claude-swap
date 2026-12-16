@@ -10,6 +10,7 @@ import os
 import sys
 from datetime import datetime, timezone
 
+from claude_swap.diagnostics import exception_summary, public_error_message
 from claude_swap import __version__, paths, printer
 from claude_swap.exceptions import ClaudeSwitchError, ConfigError, SessionError
 from claude_swap.json_output import error_envelope
@@ -375,8 +376,8 @@ def _run_launch(args: argparse.Namespace, tail: list[str]) -> None:
                 )
             )
         manager.exec_default(tail)
-    except ClaudeSwitchError as e:
-        error(f"Error: {e}")
+    except Exception as e:
+        error(f"Error: {public_error_message(e)}")
         sys.exit(1)
     except KeyboardInterrupt:
         print(f"\n{dimmed('Operation cancelled')}")
@@ -473,8 +474,8 @@ Examples:
             )
         else:
             print(f"{accent('Mapped')} {shown} → Account-{account_num} ({email})")
-    except ClaudeSwitchError as e:
-        error(f"Error: {e}")
+    except Exception as e:
+        error(f"Error: {public_error_message(e)}")
         sys.exit(1)
     except KeyboardInterrupt:
         print(f"\n{dimmed('Operation cancelled')}")
@@ -509,8 +510,8 @@ def _unmap_command(argv: list[str]) -> None:
             print(f"{accent('Unmapped')} {shown}")
         else:
             print(dimmed(f"No mapping for {shown}"))
-    except ClaudeSwitchError as e:
-        error(f"Error: {e}")
+    except Exception as e:
+        error(f"Error: {public_error_message(e)}")
         sys.exit(1)
     except KeyboardInterrupt:
         print(f"\n{dimmed('Operation cancelled')}")
@@ -755,8 +756,8 @@ def _unclaimed_command(argv: list[str]) -> None:
             slot = meta.get("configSlot") or "?"
             reason = meta.get("reason") or "orphaned (no manifest row)"
             print(f"{entry_id}  slot {slot}  {reason}")
-    except ClaudeSwitchError as e:
-        error(f"Error: {e}")
+    except Exception as e:
+        error(f"Error: {public_error_message(e)}")
         sys.exit(1)
     except KeyboardInterrupt:
         print(f"\n{dimmed('Operation cancelled')}")
@@ -839,7 +840,7 @@ Examples:
             try:
                 desktop.remove_profile(folder)
             except OSError as e:
-                raise desktop.DesktopError(f"Could not delete {folder}: {e}") from e
+                raise desktop.DesktopError(f"Could not delete {folder}: {exception_summary(e)}") from None
             print(f"{accent('Deleted')} {folder}")
             return
 
@@ -871,8 +872,8 @@ Examples:
             last = switcher.desktop_last_account(account_num)
             if last:
                 warning(_desktop_other_account_note(switcher, email, last))
-    except ClaudeSwitchError as e:
-        error(f"Error: {e}")
+    except Exception as e:
+        error(f"Error: {public_error_message(e)}")
         sys.exit(1)
     except KeyboardInterrupt:
         print(f"\n{dimmed('Operation cancelled')}")
@@ -967,8 +968,8 @@ Examples:
         for num in sorted((num_a, num_b), key=int):
             email = accounts.get(num, {}).get("email", "")
             print(f"  {num}: {email}")
-    except ClaudeSwitchError as e:
-        error(f"Error: {e}")
+    except Exception as e:
+        error(f"Error: {public_error_message(e)}")
         sys.exit(1)
     except KeyboardInterrupt:
         print(f"\n{dimmed('Operation cancelled')}")
@@ -1020,8 +1021,8 @@ Examples:
         else:
             email = accounts.get(num_target, {}).get("email", "")
             print(f"{accent('Moved')} {email} to slot {num_target}")
-    except ClaudeSwitchError as e:
-        error(f"Error: {e}")
+    except Exception as e:
+        error(f"Error: {public_error_message(e)}")
         sys.exit(1)
     except KeyboardInterrupt:
         print(f"\n{dimmed('Operation cancelled')}")
@@ -1095,8 +1096,8 @@ Examples:
         else:
             account_num, normalized = switcher.set_alias(args.account, args.alias_name)
             print(f"{accent('Set alias')} '{normalized}' for Account {account_num}")
-    except ClaudeSwitchError as e:
-        error(f"Error: {e}")
+    except Exception as e:
+        error(f"Error: {public_error_message(e)}")
         sys.exit(1)
     except KeyboardInterrupt:
         print(f"\n{dimmed('Operation cancelled')}")
@@ -1174,11 +1175,13 @@ Valid range: {ACCOUNT_THRESHOLD_MIN:g}-{ACCOUNT_THRESHOLD_MAX:g} (percent used).
             args.account, None if args.unset else args.threshold
         )
     except ValueError as e:
-        # normalize_account_threshold's message; it always names the range.
-        error(f"Error: {e}")
+        error(
+            f"Threshold must be between {ACCOUNT_THRESHOLD_MIN:g} and "
+            f"{ACCOUNT_THRESHOLD_MAX:g} ({exception_summary(e)})."
+        )
         sys.exit(1)
-    except ClaudeSwitchError as e:
-        error(f"Error: {e}")
+    except Exception as e:
+        error(f"Error: {public_error_message(e)}")
         sys.exit(1)
     except KeyboardInterrupt:
         print(f"\n{dimmed('Operation cancelled')}")
@@ -1246,8 +1249,14 @@ def _priority_command(argv: list[str]) -> None:
             print(dimmed("Used only by: cswap auto --strategy priority-consume-first"))
             return
         switcher.set_account_priority(args.account, None if args.unset else args.priority)
-    except (ValueError, ClaudeSwitchError) as e:
-        error(f"Error: {e}")
+    except ValueError as e:
+        error(
+            f"Priority must be an integer between 0 and {ACCOUNT_PRIORITY_MAX} "
+            f"({exception_summary(e)})."
+        )
+        sys.exit(1)
+    except Exception as e:
+        error(f"Error: {public_error_message(e)}")
         sys.exit(1)
     except KeyboardInterrupt:
         sys.exit(130)
@@ -1450,11 +1459,11 @@ Defaults live in settings.json in the backup root; flags override them.
                     file=sys.stderr,
                 )
         sys.exit(engine.run_loop())
-    except ClaudeSwitchError as e:
+    except Exception as e:
         if args.json:
             print(json.dumps(error_envelope(e)))
         else:
-            error(f"Error: {e}")
+            error(f"Error: {public_error_message(e)}")
         sys.exit(1)
     except KeyboardInterrupt:
         print(
@@ -1695,11 +1704,11 @@ Examples:
                     else "is not set"
                 )
                 print(muted(f"{args.key} {why}; nothing to do"), file=sys.stderr)
-    except ClaudeSwitchError as e:
+    except Exception as e:
         if json_mode:
             print(json.dumps(error_envelope(e), indent=2))
         else:
-            error(f"Error: {e}")
+            error(f"Error: {public_error_message(e)}")
         sys.exit(1)
     except KeyboardInterrupt:
         print(
@@ -2634,7 +2643,10 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
                 try:
                     gone = launch_agent.uninstall(backup_dir=switcher.backup_dir)
                 except ClaudeSwitchError as e:
-                    warning(f"Menu bar service not removed: {e}", file=sys.stderr)
+                    warning(
+                        f"Menu bar service not removed: {public_error_message(e)}",
+                        file=sys.stderr,
+                    )
                 else:
                     if gone["was_loaded"] or gone["removed"]:
                         print("Removed the menu bar service, its app bundle and logs.")
@@ -2674,13 +2686,13 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
             if args.foreground or worker:
                 sys.exit(_menubar_foreground(switcher, service_pid, worker=worker))
             sys.exit(_menubar_start(args))
-    except ClaudeSwitchError as e:
+    except Exception as e:
         # In JSON mode keep stdout pure JSON: emit the structured error envelope
         # there (exit 1) instead of a red stderr line.
         if args.json:
             print(json.dumps(error_envelope(e), indent=2))
         else:
-            error(f"Error: {e}")
+            error(f"Error: {public_error_message(e)}")
         sys.exit(1)
     except KeyboardInterrupt:
         # Route the cancellation note to stderr in JSON mode so stdout stays

@@ -12,6 +12,7 @@ import math
 from datetime import datetime, timezone
 
 from claude_swap import oauth, pace, subscription
+from claude_swap.diagnostics import exception_summary, public_error_message
 from claude_swap.models import AccountPolicy
 from claude_swap.poll_policy import parse_reset_ts
 
@@ -184,8 +185,10 @@ def _window_from_json(window: object, label: str, nullable: bool = False) -> dic
             raise ValueError(f"{label}.resetsAt must be an ISO-8601 string")
         try:
             out["countdown"], out["clock"] = oauth.format_reset(resets_at)
-        except (ValueError, TypeError):
-            raise ValueError(f"{label}.resetsAt is not an ISO-8601 time: {resets_at!r}")
+        except (ValueError, TypeError) as exc:
+            raise ValueError(
+                f"{label}.resetsAt is not an ISO-8601 time ({exception_summary(exc)})"
+            ) from None
         out["resets_at"] = resets_at
     return out
 
@@ -454,8 +457,8 @@ def account_row(
 
 
 def error_envelope(exc: Exception) -> dict:
-    """The structured error payload emitted on a handled ClaudeSwitchError."""
+    """The structured error payload for a handled command failure."""
     return {
         "schemaVersion": SCHEMA_VERSION,
-        "error": {"type": type(exc).__name__, "message": str(exc)},
+        "error": {"type": type(exc).__name__, "message": public_error_message(exc)},
     }

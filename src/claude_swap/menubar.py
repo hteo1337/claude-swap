@@ -30,7 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import ClassVar
 
-from claude_swap.diagnostics import exception_summary
+from claude_swap.diagnostics import exception_summary, public_error_message
 from claude_swap import launch_agent, oauth, pace
 from claude_swap.exceptions import ClaudeSwitchError, CredentialReadError
 from claude_swap.fsutil import atomic_write_text
@@ -88,7 +88,7 @@ def ensure_notification_identity(
             os.replace(tmp, path)
     except (OSError, plistlib.InvalidFileException, ValueError) as exc:
         logging.getLogger("claude-swap").warning(
-            "Could not prepare menu-bar notification identity: %s", exc
+            "Could not prepare menu-bar notification identity: %s", exception_summary(exc)
         )
         return None
     return path
@@ -750,7 +750,7 @@ def run(switcher) -> int:
     try:
         import rumps  # lazy: optional dependency, imported only when launching
         import AppKit  # ships with rumps (pyobjc-framework-Cocoa), never fails alone
-    except ImportError as e:
+    except ImportError:
         # This module is import-safe without rumps by design, so the CLI's
         # guard around ``from claude_swap.menubar import run`` can never see a
         # missing extra — the failure lands here at call time. Raise the
@@ -758,7 +758,7 @@ def run(switcher) -> int:
         raise ClaudeSwitchError(
             "Menu bar mode requires 'rumps'. "
             "Install with: pip install 'claude-swap[menubar]'"
-        ) from e
+        ) from None
 
     from claude_swap import app_bundle
 
@@ -1259,7 +1259,7 @@ def run(switcher) -> int:
                 fn()
                 return True
             except ClaudeSwitchError as e:
-                rumps.alert(title="claude-swap", message=str(e))
+                rumps.alert(title="claude-swap", message=public_error_message(e))
                 return False
 
         def _notify_switched(self):
@@ -1317,7 +1317,7 @@ def run(switcher) -> int:
             except (OSError, subprocess.CalledProcessError) as e:
                 rumps.alert(
                     title="claude-swap",
-                    message=f"Couldn't open a terminal for the sign-in ({e}). "
+                    message=f"Couldn't open a terminal for the sign-in ({exception_summary(e)}). "
                             "Run `cswap login` in a terminal instead.",
                 )
 
@@ -1379,7 +1379,7 @@ def run(switcher) -> int:
                 )
                 return
             except ClaudeSwitchError as e:
-                rumps.alert(title="claude-swap", message=str(e))
+                rumps.alert(title="claude-swap", message=public_error_message(e))
                 return
             self.refresh_async()
 
@@ -1426,7 +1426,7 @@ def run(switcher) -> int:
                 )
             except (ClaudeSwitchError, OSError) as e:
                 rumps.alert(
-                    title="claude-swap", message=f"Couldn't change Start at login: {e}"
+                    title="claude-swap", message=f"Couldn't change Start at login: {exception_summary(e)}"
                 )
                 return
             self.rebuild_menu()
@@ -1451,7 +1451,7 @@ def run(switcher) -> int:
                 try:
                     set_setting(self.switcher.backup_dir, "autoswitch.threshold", str(pct))
                 except Exception as e:
-                    rumps.alert(title="claude-swap", message=f"Couldn't set threshold: {e}")
+                    rumps.alert(title="claude-swap", message=f"Couldn't set threshold: {exception_summary(e)}")
                     return
                 self._restart_engine()  # apply immediately if running
                 self.rebuild_menu()

@@ -921,7 +921,9 @@ class CredentialStore:
         try:
             data = self._read_global_config()
         except Exception as e:  # pragma: no cover - defensive
-            raise CredentialWriteError(f"Failed to read global config for update: {e}")
+            raise CredentialWriteError(
+                f"Failed to read global config for update: {exception_summary(e)}"
+            ) from None
         if data is None and path.exists():
             # UNREADABLE, not absent — the same distinction `_clear_managed_key`
             # makes, on the file carrying the user's whole Claude Code state.
@@ -1059,7 +1061,9 @@ class CredentialStore:
         except CredentialWriteError:
             raise
         except Exception as e:
-            raise CredentialWriteError(f"Failed to write managed API key: {e}")
+            raise CredentialWriteError(
+                f"Failed to write managed API key: {exception_summary(e)}"
+            ) from None
 
         # Mutual exclusion: drop the OAuth credential so it can't shadow the key.
         self._clear_oauth_credential()
@@ -1224,7 +1228,9 @@ class CredentialStore:
         try:
             self._write_active_credentials_file(credentials)
         except Exception as e:
-            raise CredentialWriteError(f"Failed to write credentials: {e}")
+            raise CredentialWriteError(
+                f"Failed to write credentials: {exception_summary(e)}"
+            ) from None
         cleared = self._delete_active_keychain_entry()
         if self._host.platform == Platform.MACOS and not (
             deliberate_file_route and cleared
@@ -1736,8 +1742,8 @@ class CredentialStore:
         except (OSError, *macos_keychain.KEYCHAIN_ERRORS) as e:
             raise CredentialError(
                 f"Could not clear stored credentials for slot {account_num} "
-                f"({email}) — aborting before commit: {e}"
-            ) from e
+                f"({email}) — aborting before commit: {exception_summary(e)}"
+            ) from None
         # Final belt: catches any backend view the deletes above missed. The
         # plain reader cannot serve this — it is the exact reader this
         # docstring says "conflates absent with unreadable" — so an

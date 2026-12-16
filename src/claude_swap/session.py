@@ -534,8 +534,8 @@ def read_config_dir_credentials(
                 if strict_keychain:
                     raise CredentialReadError(
                         f"Keychain entry for profile {config_dir} is unreadable "
-                        f"(locked or busy) — unlock the keychain and retry: {e}"
-                    ) from e
+                        f"(locked or busy) — unlock the keychain and retry: {exception_summary(e)}"
+                    ) from None
                 break  # best-effort read: the plaintext seed is the next-best truth
             if creds:
                 return creds

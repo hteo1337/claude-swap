@@ -17,6 +17,7 @@ from textual.binding import Binding
 from textual.reactive import reactive
 from textual.worker import WorkerState
 
+from claude_swap.diagnostics import exception_summary
 from claude_swap import printer
 from claude_swap.models import AccountSnapshot, AccountsSnapshot, org_tag_shown
 from claude_swap.snapshot_source import account_identity
@@ -475,7 +476,7 @@ class CswapApp(App):
         try:
             set_setting(self.switcher.backup_dir, "ui.theme", name)
         except Exception as exc:  # persistence is best-effort; never crash the UI
-            self.notify(f"Could not save theme: {exc}", severity="warning")
+            self.notify(f"Could not save theme: {exception_summary(exc)}", severity="warning")
 
     def action_toggle_theme(self) -> None:
         order = ("dark", "light", "auto")

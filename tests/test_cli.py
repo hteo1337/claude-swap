@@ -1814,6 +1814,61 @@ class TestJsonOutputCli:
         assert captured.err == ""  # nothing on stderr in JSON mode
 
 
+@pytest.mark.parametrize("kind", ["oauth", "managed-key"])
+@pytest.mark.parametrize("json_output", [False, True])
+def test_forced_switch_failure_omits_raw_write_error(
+    temp_home, mock_claude_config, sample_sequence_data, monkeypatch, capsys,
+    kind, json_output,
+):
+    from claude_swap.models import Platform
+
+    switcher = ClaudeAccountSwitcher()
+    switcher.platform = Platform.LINUX
+    switcher._setup_directories()
+    switcher._write_json(switcher.sequence_file, sample_sequence_data)
+    target = "account2@example.com"
+    if kind == "oauth":
+        credentials = json.dumps({"claudeAiOauth": {"accessToken": "fake-oauth"}})
+        writer = "_write_active_credentials_file"
+        expected = "Failed to write credentials"
+    else:
+        credentials = "sk-ant-api03-fixture-only"
+        writer = "_update_global_config"
+        expected = "Failed to write managed API key"
+    switcher._write_account_credentials("2", target, credentials)
+    switcher._write_account_config("2", target, json.dumps({
+        "oauthAccount": {"emailAddress": target, "accountUuid": "uuid-2"},
+    }))
+
+    marker = "synthetic-write-error-marker"
+    fault = MagicMock(side_effect=OSError(marker))
+    monkeypatch.setattr(switcher._store, writer, fault)
+    monkeypatch.setattr(cli, "ClaudeAccountSwitcher", lambda **kwargs: switcher)
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
+    argv = ["cswap", "--switch-to", "2", "--force"]
+    if json_output:
+        argv.append("--json")
+    monkeypatch.setattr(sys, "argv", argv)
+    capsys.readouterr()
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+
+    assert exc.value.code == 1
+    fault.assert_called_once()
+    captured = capsys.readouterr()
+    if json_output:
+        assert captured.err == ""
+        failure = json.loads(captured.out)["error"]
+        assert failure["type"] == "CredentialWriteError"
+        message = failure["message"]
+    else:
+        assert captured.out == ""
+        message = captured.err
+    assert expected in message and "OSError" in message
+    assert marker not in captured.out + captured.err
+
+
 class TestAutoCommand:
     """`cswap auto` pre-dispatch: parsing, settings merge, exit codes, JSONL."""
 

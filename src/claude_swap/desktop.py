@@ -82,6 +82,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from claude_swap.diagnostics import exception_summary
 from claude_swap import spawn
 from claude_swap.exceptions import ClaudeSwitchError, LockError
 from claude_swap.locking import FileLock
@@ -289,7 +290,7 @@ def _lock_held(profile: Path) -> bool | None:
     try:
         error = _open_error(profile / _LOCK_FILE)
     except OSError as e:
-        _logger.debug("desktop: could not ask for the lock file in %s: %s", profile, e)
+        _logger.debug("desktop: could not ask for the lock file in %s: %s", profile, exception_summary(e))
         return None
     if error in (0, _ERROR_FILE_NOT_FOUND, _ERROR_PATH_NOT_FOUND):
         return False
@@ -367,8 +368,8 @@ def open_folders(backup_dir: Path) -> set[str] | None:
     except OSError as e:
         raise DesktopError(
             f"Could not list the folders in {root}, so cswap cannot tell "
-            f"whether a Claude Desktop window is using one of them: {e}"
-        ) from e
+            f"whether a Claude Desktop window is using one of them: {exception_summary(e)}"
+        ) from None
     if not names:
         return set()
     look = _look()
@@ -400,7 +401,7 @@ def _start_mac(profile: Path) -> None:
             env=_launch_env(),
         )
     except (OSError, subprocess.SubprocessError) as e:
-        raise DesktopError(f"Could not start Claude Desktop: {e}") from e
+        raise DesktopError(f"Could not start Claude Desktop: {exception_summary(e)}") from None
     if proc.returncode != 0:
         detail = (proc.stderr or "").strip().splitlines()
         raise DesktopError(
@@ -506,8 +507,8 @@ def _start_windows(profile: Path) -> None:
         env = _login_env()
     except OSError as e:
         raise DesktopError(
-            f"Could not read the variables to start Claude Desktop with: {e}"
-        ) from e
+            f"Could not read the variables to start Claude Desktop with: {exception_summary(e)}"
+        ) from None
     local = next((v for k, v in env.items() if k.upper() == "LOCALAPPDATA"), "")
     launcher = Path(local, *_WINDOWS_LAUNCHER)
     if not local or not launcher.is_file():
@@ -521,7 +522,7 @@ def _start_windows(profile: Path) -> None:
     try:
         _spawn_detached([str(launcher), f"--user-data-dir={profile}"], env)
     except OSError as e:
-        raise DesktopError(f"Could not start Claude Desktop: {e}") from e
+        raise DesktopError(f"Could not start Claude Desktop: {exception_summary(e)}") from None
 
 
 def _start(profile: Path) -> None:

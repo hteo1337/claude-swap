@@ -924,7 +924,7 @@ def test_uninstall_reports_a_bundle_it_could_not_remove(tmp_path, monkeypatch):
     with patch.object(launch_agent.subprocess, "run") as run:
         run.side_effect = _router({"print": _completed(1)})
         result = launch_agent.uninstall(home=home, uid=UID, backup_dir=data)
-    assert result["bundle_error"] == "busy"
+    assert result["bundle_error"] == "OSError"
 
 
 # --- the installing shell's profile travels with the service ------------------

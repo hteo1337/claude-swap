@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from claude_swap.diagnostics import exception_summary
 from claude_swap import __version__
 from claude_swap.credentials import looks_like_api_key
 from claude_swap.exceptions import (
@@ -51,7 +52,7 @@ def _parse_payload(text: str, label: str) -> dict:
     try:
         parsed = json.loads(text)
     except json.JSONDecodeError as exc:
-        raise TransferError(f"{label} is not valid JSON: {exc}")
+        raise TransferError(f"{label} is not valid JSON: {exception_summary(exc)}") from None
     if not isinstance(parsed, dict):
         raise TransferError(f"{label} must be a JSON object")
     return parsed
@@ -113,7 +114,7 @@ def _validate_imported_account(switcher: ClaudeAccountSwitcher, account: dict) -
         try:
             normalize_alias(alias)
         except ValueError as e:
-            raise TransferError(f"invalid alias for {email}: {e}") from e
+            raise TransferError(f"invalid alias for {email}: {exception_summary(e)}") from None
 
     return email, str(raw_number)
 
@@ -362,14 +363,14 @@ def import_accounts(
     if source == "-":
         try:
             text = sys.stdin.read()
-        except UnicodeDecodeError as e:
+        except UnicodeDecodeError:
             # ``cswap --export - | gpg -c > backup.gpg`` is a documented
             # recipe, so the bytes on stdin are quite possibly that backup
             # piped straight back in without being decrypted first.
             raise TransferError(
                 "piped input is not UTF-8 text — decrypt an encrypted backup "
                 "first (e.g. gpg -d backup.gpg | cswap --import -)"
-            ) from e
+            ) from None
     else:
         in_path = Path(source).expanduser()
         if not in_path.exists():
@@ -384,18 +385,18 @@ def import_accounts(
             )
         try:
             text = in_path.read_text(encoding="utf-8")
-        except UnicodeDecodeError as e:
+        except UnicodeDecodeError:
             raise TransferError(
                 f"{in_path} is not UTF-8 text — if it is an encrypted backup, "
                 "decrypt it first (e.g. gpg -d backup.gpg | cswap --import -)"
-            ) from e
+            ) from None
         except OSError as e:
-            raise TransferError(f"could not read {in_path}: {e}") from e
+            raise TransferError(f"could not read {in_path}: {exception_summary(e)}") from None
 
     try:
         envelope = json.loads(text)
     except json.JSONDecodeError as exc:
-        raise TransferError(f"export file is not valid JSON: {exc}")
+        raise TransferError(f"export file is not valid JSON: {exception_summary(exc)}") from None
 
     if not isinstance(envelope, dict):
         raise TransferError("export file must be a JSON object")
@@ -777,7 +778,7 @@ def import_usage(
         try:
             usage = usage_from_json(row.get("usage"))
         except ValueError as exc:
-            raise TransferError(f"usage for {email}: {exc}")
+            raise TransferError(f"usage for {email}: {exception_summary(exc)}") from None
         num = switcher._find_account_slot(local_data, email, org_uuid)
         if num is None:
             skipped += 1

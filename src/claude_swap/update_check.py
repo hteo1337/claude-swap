@@ -12,6 +12,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from claude_swap.diagnostics import exception_summary
 from claude_swap.cache import CACHE_DIR, MISSING, read_cache, write_cache
 
 CACHE_PATH = CACHE_DIR / "update_check.json"
@@ -423,7 +424,7 @@ def _restart_menubar_if_rebuilt(before: dict) -> None:
         launch_agent.kickstart(restart=True)
     except (ClaudeSwitchError, OSError) as exc:
         # The upgrade itself succeeded; only the restart did not.
-        warning(f"Menu bar not restarted onto the new build: {exc}")
+        warning(f"Menu bar not restarted onto the new build: {exception_summary(exc)}")
         return
     print(f"Menu bar restarted onto {describe_identity(after)} (was pid {pid}).")
 

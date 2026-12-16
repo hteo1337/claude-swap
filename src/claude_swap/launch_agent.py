@@ -59,6 +59,7 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
+from claude_swap.diagnostics import exception_summary
 from claude_swap.exceptions import ClaudeSwitchError
 from claude_swap.fsutil import atomic_write_bytes
 
@@ -364,8 +365,8 @@ def _launchctl(*args: str) -> subprocess.CompletedProcess:
             text=True,
             check=False,
         )
-    except FileNotFoundError as e:  # pragma: no cover - launchctl is in the base OS
-        raise ClaudeSwitchError("launchctl not found; is this macOS?") from e
+    except FileNotFoundError:  # pragma: no cover - launchctl is in the base OS
+        raise ClaudeSwitchError("launchctl not found; is this macOS?") from None
 
 
 def _wait_until_unloaded(
@@ -819,7 +820,7 @@ def uninstall(
     try:
         removed_paths.extend(app_bundle.remove(backup_dir))
     except OSError as exc:
-        bundle_error = str(exc)
+        bundle_error = exception_summary(exc)
 
     return {
         "label": label,

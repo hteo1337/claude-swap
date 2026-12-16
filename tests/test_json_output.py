@@ -164,6 +164,19 @@ class TestJsonHelpers:
             "error": {"type": "SwitchError", "message": "boom"},
         }
 
+    def test_error_envelope_summarizes_unexpected_and_chained_failures(self):
+        marker = "synthetic-failure-detail"
+        original = OSError(marker)
+        assert error_envelope(original)["error"] == {
+            "type": "OSError", "message": "OSError",
+        }
+        try:
+            raise SwitchError(marker) from original
+        except SwitchError as wrapped:
+            assert error_envelope(wrapped)["error"] == {
+                "type": "SwitchError", "message": "SwitchError",
+            }
+
     def test_account_row_includes_alias_when_set(self):
         from claude_swap.json_output import account_row
 

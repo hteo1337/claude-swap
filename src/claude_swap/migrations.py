@@ -165,7 +165,7 @@ def migrate_macos_keyring_to_security(switcher: "ClaudeAccountSwitcher") -> bool
         # entries. A programming error is NOT caught here; it propagates.
         raise MigrationIncomplete(
             f"Keychain unavailable, deferring macOS keyring migration: {exception_summary(e)}"
-        ) from e
+        ) from None
     if not pending:
         return True  # All accounts already in the security service.
 
@@ -271,7 +271,7 @@ def migrate_macos_keyring_to_security(switcher: "ClaudeAccountSwitcher") -> bool
                         account_num, email
                     )
                     if unreadable:
-                        raise MigrationIncomplete("Current backup could not be verified")
+                        raise MigrationIncomplete("Current backup could not be verified") from None
                     if existing and existing != creds:
                         # Keep the canonical backup and the legacy item.
                         continue

@@ -61,6 +61,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from claude_swap.diagnostics import exception_summary
 from claude_swap.printer import warning
 
 BUNDLE_ID = "com.claude-swap.menubar"
@@ -263,7 +264,7 @@ def interpreter_error(python: Path) -> str | None:
             timeout=30,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        return str(exc)
+        return exception_summary(exc)
     if proc.returncode != 0:
         lines = (proc.stderr or proc.stdout).strip().splitlines()
         return lines[-1] if lines else f"exit status {proc.returncode}"
@@ -308,7 +309,7 @@ def maybe_reexec(backup_dir: Path, argv: list[str] | None = None) -> str | None:
     try:
         python = build(backup_dir)
     except OSError as exc:
-        return _stay_put(f"could not build {bundle_path(backup_dir)}: {exc}")
+        return _stay_put(f"could not build {bundle_path(backup_dir)}: {exception_summary(exc)}")
     error = interpreter_error(python)
     if error:
         return _stay_put(f"the bundled interpreter cannot start: {error}")
@@ -316,7 +317,7 @@ def maybe_reexec(backup_dir: Path, argv: list[str] | None = None) -> str | None:
     try:
         os.execv(str(python), [str(python), "-P", "-m", "claude_swap", *args])
     except OSError as exc:
-        return _stay_put(f"could not exec {python}: {exc}")
+        return _stay_put(f"could not exec {python}: {exception_summary(exc)}")
     return None  # pragma: no cover - execv does not return
 
 

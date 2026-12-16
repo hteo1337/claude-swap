@@ -501,7 +501,8 @@ def test_a_failed_activation_says_the_slot_was_updated_and_what_to_run(
         with pytest.raises(SwitchError, match="cswap switch 1 --force") as e:
             _login(s, _sign_in(*A), "1")
 
-    assert "busy." in str(e.value)
+    assert "SwitchError" in str(e.value)
+    assert "busy." not in str(e.value)
     assert s._read_account_credentials("1", "a@example.com") == _creds("new")
 
 
@@ -587,13 +588,15 @@ def test_a_roster_write_that_fails_while_renewing_the_live_account(
         return write_json(path, data, *args, **kwargs)
 
     expected = OSError if failing_write == 1 else SwitchError
+    summary = "disk full" if failing_write == 1 else "OSError"
     with patch.object(s, "_write_json", side_effect=flaky):
-        with pytest.raises(expected, match="disk full") as e:
+        with pytest.raises(expected, match=summary) as e:
             _login(s, _sign_in(*A), "1")
 
     assert s._read_account_credentials("1", "a@example.com") == _creds(slot_after)
     assert s._read_active_credentials().value == _creds("live-old")
     if failing_write == 2:
+        assert "disk full" not in str(e.value)
         assert "stored login was updated" in str(e.value)
         assert "cswap switch 1 --force" in str(e.value)
 
