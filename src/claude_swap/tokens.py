@@ -188,6 +188,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import NamedTuple
 
+from claude_swap.diagnostics import exception_summary
 from claude_swap.paths import get_claude_config_home
 
 _logger = logging.getLogger("claude-swap")
@@ -546,7 +547,7 @@ class Ledger:
             os.replace(tmp, self.cache_path)
         except OSError as e:
             # The ledger is a cache. Losing it means a rescan next time.
-            _logger.debug("token ledger save failed: %s", e)
+            _logger.debug("token ledger save failed: %s", exception_summary(e))
         finally:
             os.umask(old_umask)
 
@@ -581,7 +582,7 @@ class Ledger:
             self._last_refresh = now
             self._scan_all(now)
         except Exception as e:  # noqa: BLE001 - see docstring
-            _logger.warning("token ledger refresh failed: %s", e)
+            _logger.warning("token ledger refresh failed: %s", exception_summary(e))
         finally:
             self._scan_lock.release()
 

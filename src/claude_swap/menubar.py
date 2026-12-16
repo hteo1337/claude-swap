@@ -30,6 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import ClassVar
 
+from claude_swap.diagnostics import exception_summary
 from claude_swap import launch_agent, oauth, pace
 from claude_swap.exceptions import ClaudeSwitchError, CredentialReadError
 from claude_swap.fsutil import atomic_write_text
@@ -773,8 +774,8 @@ def run(switcher) -> int:
         # `cswap upgrade` can tell an instance of an old build from the
         # installed one. Never worth failing the start over.
         launch_agent.write_worker_stamp(switcher.backup_dir)
-    except OSError:
-        switcher._logger.debug("could not write the menu bar worker stamp", exc_info=True)
+    except OSError as exc:
+        switcher._logger.debug("could not write the menu bar worker stamp (%s)", exception_summary(exc))
     _warn = framework_build_warning()
     if _warn:
         # stderr, not stdout: launchd sends stdout to the .log file where it
@@ -860,9 +861,9 @@ def run(switcher) -> int:
                         full=full,
                         has_engine=self._engine is not None,
                     )
-                except Exception:
+                except Exception as exc:
                     # Keep the last good snapshot rather than blanking the menu.
-                    self.switcher._logger.debug("menubar snapshot failed", exc_info=True)
+                    self.switcher._logger.debug("menubar snapshot failed (%s)", exception_summary(exc))
                     return
                 self._log_usage(snap)
                 self.snapshot = snap
@@ -968,9 +969,9 @@ def run(switcher) -> int:
                     dry_run=False,
                 )
             except Exception as e:  # never let a bad start crash the menu bar
-                self.switcher._logger.warning("auto-switch engine failed to start: %s", e)
-                rumps.notification("claude-swap", "Auto-switch failed to start", str(e))
-                self._engine_failure = str(e)
+                self.switcher._logger.warning("auto-switch engine failed to start: %s", exception_summary(e))
+                rumps.notification("claude-swap", "Auto-switch failed to start", exception_summary(e))
+                self._engine_failure = exception_summary(e)
                 self._dirty = True  # the health row picks it up on the next tick
                 return
             self._engine = engine
@@ -984,8 +985,8 @@ def run(switcher) -> int:
             try:
                 engine.run_loop()
             except Exception as e:
-                error = f"{type(e).__name__}: {e}"
-                self.switcher._logger.debug("auto-switch engine crashed", exc_info=True)
+                error = exception_summary(e)
+                self.switcher._logger.debug("auto-switch engine crashed (%s)", exception_summary(e))
             finally:
                 self._on_engine_event(EngineStoppedEvent(engine, error))
 

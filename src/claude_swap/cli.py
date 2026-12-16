@@ -1938,7 +1938,7 @@ def _menubar_service(args) -> int:
         print(
             dimmed(
                 "It starts at login from now on; plain `cswap menubar` is enough "
-                "to start it again. Re-run this after a cswap upgrade to point "
+                "to start it again. Re-run this after a QuotaSwap upgrade to point "
                 "launchd at the new build."
             )
         )
@@ -2117,7 +2117,7 @@ Commands:
   %(prog)s watch                      dashboard, opened on the live watch page
   %(prog)s menubar                    macOS menu bar app, kept running by launchd
   %(prog)s menubar --service-status   is it running? does it start at login?
-  %(prog)s upgrade                    self-upgrade to latest
+  %(prog)s upgrade                    directs you to the QuotaSwap updater
   %(prog)s purge                      remove all claude-swap data
 
 Aliases: ls=list  rm=remove  update=upgrade""",
@@ -2538,8 +2538,7 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
             "'menubar' or 'menubar --install-service'"
         )
 
-    # Self-upgrade runs before switcher init. It reads the update policy
-    # without migrating account data or touching the Keychain.
+    # Refuse self-upgrades before initializing any account state.
     if args.upgrade:
         from claude_swap.update_check import run_self_upgrade
 
@@ -2548,14 +2547,6 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
         except KeyboardInterrupt:
             print(f"\n{dimmed('Upgrade cancelled')}")
             sys.exit(130)
-
-    # Initialization may move a legacy root. Require an opt-in before that
-    # move and recheck it before sending the passive request.
-    allow_update_hint = False
-    if not args.purge and not args.json:
-        from claude_swap.update_check import _updates_allowed
-
-        allow_update_hint = _updates_allowed()
 
     # Initialize switcher and dispatch under a single error handler so
     # init-time failures (e.g. MigrationError on a backup-dir collision)
@@ -2702,13 +2693,6 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
 
     if args.json and payload is not None:
         print(json.dumps(payload, indent=2))
-
-    if allow_update_hint:
-        from claude_swap.update_check import check_for_update
-
-        msg = check_for_update(__version__)
-        if msg:
-            print(f"\n{muted(msg)}", file=sys.stderr)
 
 
 if __name__ == "__main__":

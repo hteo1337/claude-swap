@@ -73,6 +73,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn
 
+from claude_swap.diagnostics import exception_summary
 from claude_swap import macos_keychain, spawn
 from claude_swap.claude_locks import proper_lockfile
 from claude_swap.exceptions import (
@@ -1760,12 +1761,12 @@ class SessionManager:
                         # target the volume will not link to, say). The copy
                         # of old, refreshed on every launch, beats nothing.
                         self._logger.warning(
-                            f"Could not link {name} into the session ({e}); "
+                            f"Could not link {name} into the session ({exception_summary(e)}); "
                             "copying it instead."
                         )
                         self._copy_item(src, dest)
             except OSError as e:
-                self._logger.warning(f"Failed to share {name} into session: {e}")
+                self._logger.warning(f"Failed to share {name} into session: {exception_summary(e)}")
                 continue
             new_managed.append(name)
 
@@ -1813,7 +1814,7 @@ class SessionManager:
                         )
         except (LockError, OSError) as e:
             self._logger.warning(
-                f"Could not clear a staging link in {session_dir}: {e}"
+                f"Could not clear a staging link in {session_dir}: {exception_summary(e)}"
             )
 
     def _can_link(self, name: str, session_dir: Path, source_root: Path) -> bool:
@@ -1994,7 +1995,7 @@ class SessionManager:
                 try:
                     atomic_write_json(config_path, existing)
                 except OSError as e:
-                    self._logger.warning(f"Could not sync MCP servers: {e}")
+                    self._logger.warning(f"Could not sync MCP servers: {exception_summary(e)}")
                     return
                 if share:
                     # Only after a successful write: an unadopted profile
@@ -2005,7 +2006,7 @@ class SessionManager:
             # OSError covers lock-machinery failures (mkdir on a read-only
             # or full filesystem); everything inside handles its own.
             self._logger.warning(
-                f"Could not sync MCP servers ({e}) — skipping this launch."
+                f"Could not sync MCP servers ({exception_summary(e)}) — skipping this launch."
             )
 
     @staticmethod
@@ -2040,7 +2041,7 @@ class SessionManager:
         try:
             marker.touch()
         except OSError as e:
-            self._logger.warning(f"Could not write {marker.name}: {e}")
+            self._logger.warning(f"Could not write {marker.name}: {exception_summary(e)}")
 
     def _stash_displaced_mcp(self, session_dir: Path, displaced: dict) -> bool:
         """Save definitions the first mirror would displace; False aborts it.
@@ -2066,7 +2067,7 @@ class SessionManager:
             )
         except OSError as e:
             self._logger.warning(
-                f"Could not stash the profile's MCP servers ({e}); "
+                f"Could not stash the profile's MCP servers ({exception_summary(e)}); "
                 "leaving them in place."
             )
             return False
@@ -2138,7 +2139,7 @@ class SessionManager:
                 # ~/.claude, say). No lock means no safe merge, and a history
                 # problem must not cost the launch.
                 self._logger.warning(
-                    f"Could not lock {src.parent} to merge {dest.name}: {e}"
+                    f"Could not lock {src.parent} to merge {dest.name}: {exception_summary(e)}"
                 )
                 print(
                     dimmed(
@@ -2165,7 +2166,7 @@ class SessionManager:
             else:
                 _mkdir_private(src)
         except OSError as e:
-            self._logger.warning(f"Could not create {src}: {e}")
+            self._logger.warning(f"Could not create {src}: {exception_summary(e)}")
             return False
         return True
 
@@ -2224,7 +2225,7 @@ class SessionManager:
                 raise OSError(f"{staged} exists and is not a link")
             self._make_link(link_target, staged)
         except OSError as e:
-            self._logger.warning(f"Could not link {dest.name} into the session: {e}")
+            self._logger.warning(f"Could not link {dest.name} into the session: {exception_summary(e)}")
             print(
                 dimmed(
                     f"Not sharing {dest.name}: it could not be linked here "
@@ -2240,7 +2241,7 @@ class SessionManager:
             # stray byte in ~/.claude/history.jsonl would strand every
             # account that has not migrated yet.
             self._discard_staged_link(staged)
-            self._logger.warning(f"Could not merge {dest.name} into {src}: {e}")
+            self._logger.warning(f"Could not merge {dest.name} into {src}: {exception_summary(e)}")
             print(
                 dimmed(
                     f"Not sharing {dest.name}: merging the profile's "
@@ -2263,8 +2264,8 @@ class SessionManager:
             except OSError as e:
                 self._discard_staged_link(staged)
                 self._logger.warning(
-                    f"Failed to share {dest.name} into session: {rename_error}; "
-                    f"then {e}"
+                    f"Failed to share {dest.name} into session: {exception_summary(rename_error)}; "
+                    f"then {exception_summary(e)}"
                 )
                 print(
                     dimmed(
@@ -2288,7 +2289,7 @@ class SessionManager:
         try:
             remove_link(staged)
         except OSError as e:
-            self._logger.warning(f"Could not remove {staged}: {e}")
+            self._logger.warning(f"Could not remove {staged}: {exception_summary(e)}")
 
     def _report_deferral(
         self, session_dir: Path, dest: Path, lock_busy: bool = False

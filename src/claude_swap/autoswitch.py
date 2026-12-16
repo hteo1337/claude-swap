@@ -52,6 +52,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import ClassVar
 
+from claude_swap.diagnostics import exception_summary
 from claude_swap import oauth, poll_policy
 from claude_swap.exceptions import ClaudeSwitchError
 from claude_swap.json_output import SCHEMA_VERSION, USAGE_TOKEN_EXPIRED
@@ -984,7 +985,7 @@ class AutoSwitchEngine:
             try:
                 self.switcher.backfill_account_uuid(number, ta_uuid)
             except Exception as e:  # never let bookkeeping break a freshen
-                _logger.debug("uuid backfill failed for account %s: %r", number, e)
+                _logger.debug("uuid backfill failed for account %s: %s", number, exception_summary(e))
             return False
         return slot_identity["uuid"] != ta_uuid
 
@@ -997,11 +998,11 @@ class AutoSwitchEngine:
             self._persist_health_counters(self._health_account)
             return outcome
         except ClaudeSwitchError as e:
-            self._emit(ErrorEvent(message=str(e), transient=True))
+            self._emit(ErrorEvent(message=exception_summary(e), transient=True))
             return TickOutcome.ERROR
         except Exception as e:  # pragma: no cover - safety net
             self._emit(
-                ErrorEvent(message=f"{type(e).__name__}: {e}", transient=True)
+                ErrorEvent(message=exception_summary(e), transient=True)
             )
             return TickOutcome.ERROR
 
@@ -3048,7 +3049,7 @@ class AutoSwitchEngine:
                 outcome = self.tick()
             except Exception as e:  # pragma: no cover - tick() already guards
                 self._emit(
-                    ErrorEvent(message=f"{type(e).__name__}: {e}", transient=True)
+                    ErrorEvent(message=exception_summary(e), transient=True)
                 )
                 outcome = TickOutcome.ERROR
             delay = self._next_delay(outcome)

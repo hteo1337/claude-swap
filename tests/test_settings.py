@@ -263,6 +263,14 @@ class TestUpdateSettings:
         settings_path(tmp_path).write_text(json.dumps({"updates": {"check": "false"}}))
         assert load_update_settings(tmp_path).check is False
 
+    @pytest.mark.parametrize("document", [
+        '{"updates": {"check": false, "check": true}}',
+        '{"updates": {"check": false}, "updates": {"check": true}}',
+    ])
+    def test_duplicate_update_keys_are_not_an_opt_in(self, tmp_path, document):
+        settings_path(tmp_path).write_text(document, encoding="utf-8")
+        assert load_update_settings(tmp_path).check is False
+
     def test_local_settings_override_a_valid_base(self, tmp_path: Path):
         settings_path(tmp_path).write_text('{"updates": {"check": false}}')
         (tmp_path / "settings.local.json").write_text('{"updates": {"check": true}}')

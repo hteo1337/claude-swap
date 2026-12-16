@@ -14,6 +14,7 @@ from enum import Enum, auto
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from claude_swap.diagnostics import exception_summary
 from claude_swap.fsutil import atomic_write_text
 from claude_swap.usage_store import UsageEntry
 
@@ -319,7 +320,7 @@ class SwitchTransaction:
                         switcher._write_json(switcher.sequence_file, data)
                 switcher._logger.info(f"Rolled back step: {step}")
             except Exception as e:
-                switcher._logger.error(f"Failed to rollback step {step}: {e}")
+                switcher._logger.error(f"Failed to rollback step {step}: {exception_summary(e)}")
                 success = False
         return success
 

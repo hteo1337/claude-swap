@@ -40,6 +40,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from claude_swap.diagnostics import exception_summary
 from claude_swap.exceptions import ClaudeCodeLockTimeout
 from claude_swap.paths import get_claude_config_home, get_global_config_path
 
@@ -226,7 +227,7 @@ def proper_lockfile(
                         "Could not refresh %s (%s); its mtime stops advancing, "
                         "so a waiter may take it over as stale",
                         lock_dir,
-                        e,
+                        exception_summary(e),
                     )
 
     toucher = threading.Thread(target=_touch, daemon=True)
@@ -243,7 +244,7 @@ def proper_lockfile(
                 "Lock %s vanished while held (taken over as stale?)", lock_dir
             )
         except OSError as e:
-            _logger.warning("Failed to release lock %s: %s", lock_dir, e)
+            _logger.warning("Failed to release lock %s: %s", lock_dir, exception_summary(e))
 
 
 @contextmanager

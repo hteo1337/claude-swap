@@ -8997,6 +8997,44 @@ class TestProvenanceGuard:
         assert switcher.list_unclaimed_credentials() == {}
         assert any("already matches Account-2" in w for w in op["warnings"])
 
+    @pytest.mark.parametrize("lookup", ["credential", "profile"])
+    def test_switch_prelock_diagnostics_omit_decode_bytes(
+        self, temp_home, mock_claude_config, sample_sequence_data, caplog, lookup,
+    ):
+        switcher, creds_store, configs_store = self._setup_two_accounts(
+            temp_home, sample_sequence_data,
+        )
+        creds_store[("1", "test@example.com")] = self._A1_BACKUP
+        live_state = {"creds": self._oauth("fake-live", "fake-grant", 1000)}
+        patches = self._install_store_patches(switcher, creds_store, configs_store, live_state)
+        marker = "synthetic-decode-marker"
+        failure = UnicodeDecodeError("utf-8", marker.encode() + b"\xff", len(marker), len(marker) + 1, "invalid")
+        original_read = switcher._read_credentials.side_effect
+
+        def read_once():
+            switcher._read_credentials.side_effect = original_read
+            raise failure
+
+        if lookup == "credential":
+            switcher._read_credentials.side_effect = read_once
+            expected = "Pre-lock live credential read failed: UnicodeDecodeError"
+        else:
+            expected = "Profile resolution raised: UnicodeDecodeError"
+
+        try:
+            with caplog.at_level("DEBUG", logger="claude-swap"), patch(
+                "claude_swap.oauth.fetch_oauth_profile",
+                side_effect=failure if lookup == "profile" else None,
+            ), patch.object(switcher, "list_accounts"):
+                result = switcher.switch_to("2", json_output=True)
+        finally:
+            for patcher in patches:
+                patcher.stop()
+
+        assert result["switched"] is True
+        assert expected in caplog.text
+        assert marker not in caplog.text
+
     # -- #565: owner unresolved, another slot's backup already holds the login
 
     def _switch_to(self, switcher, target, resolver=None):

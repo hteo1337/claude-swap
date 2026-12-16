@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
+from claude_swap.diagnostics import exception_summary
 from claude_swap.printer import warning as print_warning
 
 OAUTH_BETA_HEADER = "oauth-2025-04-20"
@@ -418,7 +419,7 @@ def try_refresh_oauth_credentials(
             body = e.read().decode(errors="replace") if hasattr(e, "read") else ""
         except Exception as read_error:
             body = ""
-            unread = f", body unread ({type(read_error).__name__})"
+            unread = f", body unread ({exception_summary(read_error)})"
         err = None
         # Permanent only when the server itself rejected the grant: a 4xx AND
         # an explicit marker in the body. Anything ambiguous stays transient —
@@ -440,8 +441,8 @@ def try_refresh_oauth_credentials(
         # a server or a proxy chose to send.
         known = isinstance(err, str) and err in _OAUTH_ERROR_CODES
         _logger.debug(
-            "OAuth refresh failed: HTTP %s, error %s%s",
-            e.code, err if known else "unrecognised", unread,
+            "OAuth refresh failed: %s, error %s%s",
+            exception_summary(e), err if known else "unrecognised", unread,
         )
         # invalid_grant: this slot's refresh lineage is dead.
         # invalid_client: OUR client credential was rejected — systemic
@@ -452,14 +453,14 @@ def try_refresh_oauth_credentials(
         if e.code >= 500:
             # Not a verdict on the grant either: a gateway can report an error
             # for a request the origin already acted on.
-            _warn_grant_fate_unknown(credentials, f"HTTP {e.code}")
+            _warn_grant_fate_unknown(credentials, exception_summary(e))
         return RefreshOutcome(None, "transient")
     except urllib.error.URLError as e:
         # urllib wraps every failure before the reply is read in URLError:
         # name lookup, connect, TLS and writing the request. A failure while
         # reading the reply arrives unwrapped, below.
         reason = e.reason
-        what = "URLError" if isinstance(reason, str) else type(reason).__name__
+        what = exception_summary(reason if isinstance(reason, BaseException) else e)
         if isinstance(reason, (str, *_NEVER_SENT)):
             # Nothing reached the server, so no grant can have been spent.
             # The ordinary offline case; it stays quiet.
@@ -479,8 +480,8 @@ def try_refresh_oauth_credentials(
         # The request went out and no usable reply came back: a timeout or
         # reset while waiting, or a reply that could not be read. The type
         # name only: a decode error's repr holds the reply bytes.
-        _logger.debug("OAuth refresh failed: %s", type(e).__name__)
-        _warn_grant_fate_unknown(credentials, type(e).__name__)
+        _logger.debug("OAuth refresh failed: %s", exception_summary(e))
+        _warn_grant_fate_unknown(credentials, exception_summary(e))
         return RefreshOutcome(None, "transient")
 
 
@@ -580,10 +581,10 @@ def fetch_oauth_profile(access_token: str) -> dict | None:
                 "ownership; proceeding without identity (pre-fix behavior)."
             )
         else:
-            _logger.debug("OAuth profile fetch failed: %s", type(e).__name__)
+            _logger.debug("OAuth profile fetch failed: %s", exception_summary(e))
         return None
     except Exception as e:
-        _logger.debug("OAuth profile fetch failed: %s", type(e).__name__)
+        _logger.debug("OAuth profile fetch failed: %s", exception_summary(e))
         return None
     account = data.get("account") if isinstance(data, dict) else None
     if not isinstance(account, dict):
@@ -718,7 +719,7 @@ def request_usage_data(
         return data
     except Exception as e:
         resp_headers = getattr(e, "headers", resp_headers)
-        outcome = f"http-{e.code}" if isinstance(e, urllib.error.HTTPError) else type(e).__name__
+        outcome = f"http-{e.code}" if isinstance(e, urllib.error.HTTPError) else exception_summary(e)
         raise
     finally:
         if request_log:
@@ -1029,12 +1030,12 @@ def _probe_scoped_limit(
             and e.headers.get("anthropic-ratelimit-unified-status") == "rejected"
         )
         if not refused:
-            _logger.debug("Scoped usage probe (%s) failed: HTTP %s", model, e.code)
+            _logger.debug("Scoped usage probe (%s) failed: %s", model, exception_summary(e))
             return None
         _kind, retry_after = _classify_usage_error(e)
         return _scoped_limit_from_headers(e.headers, prefix, retry_after, now)
     except Exception as e:
-        _logger.debug("Scoped usage probe (%s) failed: %s", model, type(e).__name__)
+        _logger.debug("Scoped usage probe (%s) failed: %s", model, exception_summary(e))
         return None
 
 
@@ -1266,7 +1267,7 @@ def _classify_usage_error(e: Exception) -> tuple[str, float | None]:
         return "network", None
     if isinstance(e, (json.JSONDecodeError, _InvalidUsageResponse)):
         return "bad-response", None
-    return type(e).__name__, None
+    return exception_summary(e), None
 
 
 def _log_usage_failure(
@@ -1332,7 +1333,7 @@ def build_usage_result(data: dict) -> dict | None:
                     spend_entry["countdown"], spend_entry["clock"] = format_reset(eu["resets_at"])
                 result["spend"] = spend_entry
             except (TypeError, ValueError) as e:
-                _logger.debug("extra_usage parse failed: %s", type(e).__name__)
+                _logger.debug("extra_usage parse failed: %s", exception_summary(e))
 
     # Per-model weekly limits live in the newer ``limits`` array as
     # ``weekly_scoped`` entries carrying a ``scope.model.display_name`` (e.g.
@@ -1732,12 +1733,12 @@ def _persist(
         callback(account_num, email, credentials)
     except Exception as e:
         _logger.warning(
-            "Refreshed OAuth token for account %s (%s) but failed to persist it: %r. "
+            "Refreshed OAuth token for account %s (%s) but failed to persist it: %s. "
             "The refresh token on disk may now be stale; if the next refresh fails "
             "with invalid_grant, re-run `cswap --add-account` after logging in.",
             account_num,
             email,
-            e,
+            exception_summary(e),
         )
         # stderr, not stdout: this runs inside ``cswap list --json`` and the
         # other ``--json`` commands, whose stdout is one machine-readable object.

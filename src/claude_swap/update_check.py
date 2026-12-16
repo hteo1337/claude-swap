@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import csv
 import json
 import os
 import re
@@ -13,9 +12,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from claude_swap import paths
 from claude_swap.cache import CACHE_DIR, MISSING, read_cache, write_cache
-from claude_swap.settings import load_update_settings
 
 CACHE_PATH = CACHE_DIR / "update_check.json"
 CACHE_TTL = 24 * 3600  # A successful lookup is kept for a day.
@@ -269,27 +266,14 @@ def held_back_release_notice(current_version: str) -> str | None:
     return "\n".join(lines)
 
 
-def _updates_allowed() -> bool:
-    """Require a current opt-in and defer while a separate legacy root exists."""
-    legacy = paths.get_legacy_backup_root()
-    current = paths.get_backup_root()
-    if current != legacy:
-        try:
-            legacy.lstat()
-        except FileNotFoundError:
-            pass
-        except OSError:
-            return False
-        else:
-            return False
-    return load_update_settings(current).check
+def check_for_update(current_version: str) -> None:
+    """The fleet fork suppresses passive self-update checks."""
+    return None
 
 
-def check_for_update(current_version: str) -> str | None:
+def _upstream_check_for_update(current_version: str) -> str | None:
     """Return a notification string if a newer version exists, else None."""
     try:
-        if not _install_origin()[0] or not _updates_allowed():
-            return None
         method = _detect_install_method()
         cached_data = read_cache(CACHE_PATH, CACHE_TTL)
         if cached_data is None:
@@ -366,80 +350,18 @@ def install_identity() -> dict:
     differ only here — anyone installed from a branch, for instance — so a
     "did the build change?" question compares both.
     """
-    from claude_swap import __version__
-
-    _, vcs_info = _install_origin()
-    return {"version": __version__, "source": (vcs_info or {}).get("commit_id") or None}
-
-
-def _install_origin() -> tuple[bool, dict | None]:
-    """Report a registry install and any VCS identity from local metadata.
-
-    Installed wheels record their dist-info files in RECORD. A registry
-    install has no direct_url.json on disk or in RECORD. read_text alone
-    cannot establish absence: importlib also returns None for unreadable
-    metadata. The selected METADATA and its RECORD entry must identify the
-    running build. An unrecognised or unverifiable install cannot update itself.
-    """
-    from email.parser import Parser
     from importlib import metadata
 
     from claude_swap import __version__
 
+    source = None
     try:
-        dist = metadata.distribution("claude-swap")
-        raw = dist.read_text("direct_url.json")
-        if raw is not None:
-            direct_url = json.loads(raw)
-            if isinstance(direct_url, dict) and "vcs_info" in direct_url:
-                info = direct_url["vcs_info"]
-                return False, info if isinstance(info, dict) else {}
-            return False, None
-
-        record = dist.read_text("RECORD")
-        if not record:
-            return False, None
-        files = [Path(name) for name, _, _ in csv.reader(record.splitlines(), strict=True)]
-        meta, = (
-            path for path in files
-            if path.name == "METADATA" and path.parent.suffix == ".dist-info"
-        )
-        direct_url_path = meta.with_name("direct_url.json")
-        if (
-            meta.parent != Path(f"claude_swap-{__version__}.dist-info")
-            or meta.with_name("RECORD") not in files
-            or direct_url_path in files
-        ):
-            return False, None
-
-        metadata_path = dist.locate_file(meta)
-        selected_metadata = dist.read_text("METADATA")
-        if (
-            not selected_metadata
-            or not metadata_path.is_file()
-            or metadata_path.read_text(encoding="utf-8") != selected_metadata
-        ):
-            return False, None
-        headers = Parser().parsestr(selected_metadata, headersonly=True)
-        names = headers.get_all("Name", [])
-        versions = headers.get_all("Version", [])
-        formats = headers.get_all("Metadata-Version", [])
-        if (
-            headers.defects
-            or len(formats) != 1
-            or not re.fullmatch(r"[0-9]+\.[0-9]+", formats[0])
-            or len(names) != 1
-            or re.sub(r"[-_.]+", "-", names[0]).lower() != "claude-swap"
-            or versions != [__version__]
-        ):
-            return False, None
-        try:
-            dist.locate_file(direct_url_path).lstat()
-        except FileNotFoundError:
-            return True, None
-    except (OSError, ImportError, ValueError, TypeError, AttributeError, csv.Error):
-        pass
-    return False, None
+        raw = metadata.distribution("claude-swap").read_text("direct_url.json")
+        if raw:
+            source = (json.loads(raw).get("vcs_info") or {}).get("commit_id") or None
+    except (OSError, ImportError, ValueError, AttributeError, TypeError):
+        source = None  # no metadata, or not the shape pip/uv write: not a git install
+    return {"version": __version__, "source": source}
 
 
 def describe_identity(identity: dict | None) -> str:
@@ -507,6 +429,14 @@ def _restart_menubar_if_rebuilt(before: dict) -> None:
 
 
 def run_self_upgrade(current_version: str | None = None) -> int:
+    """Direct fleet installs to the managed updater."""
+    from claude_swap.printer import error
+
+    error("This build is managed by QuotaSwap. Run `qsw claude upgrade` to update.")
+    return 1
+
+
+def _upstream_run_self_upgrade(current_version: str | None = None) -> int:
     """Run the appropriate upgrade command for the current install method.
 
     Returns the subprocess exit code, or 1 if detection failed or the package
@@ -517,20 +447,6 @@ def run_self_upgrade(current_version: str | None = None) -> int:
     the cooldown hides, since uv itself only reports "Nothing to upgrade".
     """
     from claude_swap.printer import accent, error, warning
-
-    if not _updates_allowed():
-        error(
-            "Updates are disabled by updates.check or invalid settings. "
-            "Enable updates.check in the current settings before running `cswap upgrade`."
-        )
-        return 1
-    registry, vcs_info = _install_origin()
-    if not registry:
-        if vcs_info is not None:
-            error("This install is pinned to a VCS source. Run `qsw claude upgrade` to update.")
-        else:
-            error("Registry install could not be verified. Use the original installer to update.")
-        return 1
 
     if current_version is None:
         from claude_swap import __version__

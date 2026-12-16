@@ -1191,90 +1191,38 @@ class TestCLI:
 
 
 @pytest.mark.usefixtures("registry_dist")
-class TestUpdateCheckSetting:
-    """The passive update hint honours `updates.check` in settings.json."""
+def test_fork_refuses_updates_even_with_registry_opt_in_and_cache(tmp_path, capsys):
+    from claude_swap import update_check
 
-    def _run_list(self, backup_root: Path):
-        with patch("claude_swap.cli.ClaudeAccountSwitcher"), \
-             patch("claude_swap.paths.get_backup_root", return_value=backup_root), \
-             patch.object(sys, "argv", ["claude-swap", "--list"]), \
-             patch("os.geteuid", return_value=1000, create=True), \
-             patch("claude_swap.update_check._detect_install_method", return_value=None), \
-             patch("claude_swap.update_check.urllib.request.urlopen") as network, \
-             patch("claude_swap.update_check.subprocess.run") as run:
+    root = tmp_path / "settings"
+    set_setting(root, "updates.check", "true")
+    cache_path = tmp_path / "update.json"
+    update_check.write_cache(cache_path, "99.0.0")
+
+    with patch("claude_swap.paths.get_backup_root", return_value=root), \
+         patch("claude_swap.paths.get_legacy_backup_root", return_value=root), \
+         patch("claude_swap.update_check.CACHE_PATH", cache_path), \
+         patch("claude_swap.cli.ClaudeAccountSwitcher") as switcher, \
+         patch("os.geteuid", return_value=1000, create=True), \
+         patch("claude_swap.update_check._detect_install_method", return_value="pipx") as detect, \
+         patch("claude_swap.update_check.urllib.request.urlopen") as network, \
+         patch("claude_swap.update_check.subprocess.run") as run:
+        run.return_value.returncode = 9
+        with patch.object(sys, "argv", ["cswap", "--list"]):
             cli.main()
-        return network, run
-
-    def test_checks_when_explicitly_enabled(self, tmp_path: Path):
-        set_setting(tmp_path, "updates.check", "true")
-        network, run = self._run_list(tmp_path)
-        network.assert_called_once()
-        run.assert_not_called()
-
-    def test_missing_setting_skips_the_check(self, tmp_path: Path):
-        network, run = self._run_list(tmp_path / "absent")
-        network.assert_not_called()
-        run.assert_not_called()
-
-    def test_migrating_legacy_opt_in_does_not_trigger_a_check(self, tmp_path):
-        legacy = tmp_path / "legacy"
-        current = tmp_path / "current"
-        set_setting(legacy, "updates.check", "true")
-
-        with patch("claude_swap.paths.get_backup_root", return_value=current), \
-             patch("claude_swap.paths.get_legacy_backup_root", return_value=legacy), \
-             patch("claude_swap.cli.ClaudeAccountSwitcher") as switcher_cls, \
-             patch.object(sys, "argv", ["cswap", "--list"]), \
-             patch("os.geteuid", return_value=1000, create=True), \
-             patch("claude_swap.update_check.urllib.request.urlopen") as network, \
-             patch("claude_swap.update_check.subprocess.run") as run:
-            switcher = switcher_cls.return_value
-
-            def migrate(**kwargs):
-                legacy.rename(current)
-                return switcher
-
-            switcher_cls.side_effect = migrate
+        listed = capsys.readouterr()
+        switcher.reset_mock()
+        with patch.object(sys, "argv", ["cswap", "upgrade"]), pytest.raises(SystemExit) as exc:
             cli.main()
+        upgrade = capsys.readouterr()
 
-        assert current.is_dir()
-        network.assert_not_called()
-        run.assert_not_called()
-
-    def test_setting_false_skips_the_check(self, tmp_path: Path):
-        set_setting(tmp_path, "updates.check", "false")
-        network, run = self._run_list(tmp_path)
-        network.assert_not_called()
-        run.assert_not_called()
-
-    @pytest.mark.parametrize("platform_name", ["LINUX", "WSL"])
-    def test_upgrade_honors_unmigrated_legacy_opt_out(
-        self, tmp_path, monkeypatch, capsys, platform_name,
-    ):
-        from claude_swap import paths
-        from claude_swap.models import Platform
-
-        monkeypatch.setattr(Platform, "detect", lambda: Platform[platform_name])
-        monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
-        legacy = paths.get_legacy_backup_root()
-        current = paths.get_backup_root()
-        assert legacy != current
-        set_setting(legacy, "updates.check", "false")
-        with patch.object(sys, "argv", ["cswap", "upgrade"]), \
-             patch("os.geteuid", return_value=1000, create=True), \
-             patch("claude_swap.update_check._detect_install_method", return_value="uv"), \
-             patch("claude_swap.update_check.urllib.request.urlopen") as network, \
-             patch("claude_swap.update_check.subprocess.run") as run:
-            run.return_value.returncode = 9
-            with pytest.raises(SystemExit) as exc:
-                cli.main()
-
-        run.assert_not_called()
-        network.assert_not_called()
-        assert exc.value.code == 1
-        assert "disabled by updates.check" in capsys.readouterr().err
-        assert (legacy / "settings.json").is_file()
-        assert not current.exists()
+    assert "A newer version" not in listed.out + listed.err
+    assert exc.value.code == 1
+    assert "qsw claude upgrade" in upgrade.err
+    switcher.assert_not_called()
+    detect.assert_not_called()
+    network.assert_not_called()
+    run.assert_not_called()
 
 
 class TestCLICommands:

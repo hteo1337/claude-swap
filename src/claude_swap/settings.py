@@ -35,6 +35,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from claude_swap.diagnostics import exception_summary
 from claude_swap.exceptions import ConfigError
 from claude_swap.fsutil import atomic_write_text, publish_target
 
@@ -116,8 +117,7 @@ class RunSettings:
 
 @dataclass(frozen=True)
 class UpdateSettings:
-    """Update policy (``updates`` section). ``check`` enables the daily update
-    hint and permits ``cswap upgrade`` for registry installs."""
+    """Stored update preference retained for compatibility with upstream."""
 
     check: bool = False
 
@@ -259,7 +259,7 @@ SETTING_SPECS: dict[str, SettingSpec] = {
         ),
         SettingSpec(
             "updates", "check", "check", "bool",
-            help="Enable the daily PyPI update hint and allow cswap upgrade",
+            help="Compatibility setting; updates are managed by QuotaSwap",
         ),
         SettingSpec(
             "usage", "headerProbe", "header_probe", "bool",
@@ -465,7 +465,7 @@ def _read_file(path: Path, *, strict: bool = False) -> dict:
     except (OSError, json.JSONDecodeError, UnicodeDecodeError) as e:
         if strict:
             raise
-        _logger.warning("Could not read %s (%s); using defaults", path, e)
+        _logger.warning("Could not read %s (%s); using defaults", path, exception_summary(e))
         return {}
     if not isinstance(raw, dict):
         if strict:
