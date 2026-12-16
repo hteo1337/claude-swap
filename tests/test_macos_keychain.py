@@ -10,7 +10,6 @@ function bodies run against a fake process.)
 from __future__ import annotations
 
 import subprocess
-import traceback
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -98,7 +97,7 @@ def test_item_exists_false_on_rc44_and_errors():
 
 
 # ---------------------------------------------------------------------------
-# set_password — stdin (security -i) vs argv fallback
+# set_password — stdin (security -i)
 # ---------------------------------------------------------------------------
 
 
@@ -119,54 +118,35 @@ def test_set_password_small_payload_uses_security_i_stdin():
         assert '-a "acct"' in stdin and '-s "svc"' in stdin
 
 
-def test_set_password_large_payload_falls_back_to_argv():
+def test_set_password_large_payload_never_spawns():
     big = "x" * macos_keychain.SECURITY_STDIN_LINE_LIMIT  # hex doubles the length
     with patch("claude_swap.macos_keychain.subprocess.run") as run:
         run.return_value = _completed(0)
-        macos_keychain.set_password("svc", "acct", big)
+        with pytest.raises(macos_keychain.KeychainPayloadTooLarge, match="stdin line limit"):
+            macos_keychain.set_password("svc", "acct", big)
 
-        args = run.call_args.args[0]
-        assert args[:3] == ["/usr/bin/security", "add-generic-password", "-U"]  # argv path
-        assert "input" not in run.call_args.kwargs  # not via stdin
-        # Hex value passed as a raw list element (no shell, no quoting).
-        assert big.encode().hex() in args
-        assert "acct" in args and "svc" in args
+    run.assert_not_called()
 
 
-def _longest_stdin_value(service: str, account: str) -> str:
-    """The longest value whose command still fits ``security -i``'s line buffer."""
-    frame = f'add-generic-password -U -a "{account}" -s "{service}" -X \n'
-    return "x" * ((macos_keychain.SECURITY_STDIN_LINE_LIMIT - len(frame)) // 2)
-
-
-def test_fits_stdin_ends_exactly_where_set_password_turns_to_argv():
-    service, account = "claude-swap", "account-1-a@example.com"
-    longest = _longest_stdin_value(service, account)
-    assert macos_keychain.fits_stdin(service, account, longest)
-    assert not macos_keychain.fits_stdin(service, account, longest + "x")
-
+@pytest.mark.parametrize("line_break", ["\r", "\n"])
+@pytest.mark.parametrize("field", ["service", "account"])
+def test_set_password_rejects_line_breaks_before_spawning(line_break, field):
+    values = {"service": "svc", "account": "acct", "password": "fake-secret"}
+    values[field] += line_break
     with patch("claude_swap.macos_keychain.subprocess.run") as run:
         run.return_value = _completed(0)
-        macos_keychain.set_password(service, account, longest)
-        assert run.call_args.args[0] == ["/usr/bin/security", "-i"]
-        macos_keychain.set_password(service, account, longest + "x")
-        assert run.call_args.args[0][:2] == ["/usr/bin/security", "add-generic-password"]
+        with pytest.raises(macos_keychain.KeychainError, match="Line breaks"):
+            macos_keychain.set_password(**values)
 
-
-def test_fits_stdin_counts_the_account_and_the_encoded_bytes():
-    service, account = "claude-swap", "account-1-a@example.com"
-    longest = _longest_stdin_value(service, account)
-    # A longer account name leaves less room on the line.
-    assert not macos_keychain.fits_stdin(service, account + "-longer", longest)
-    # One character, two UTF-8 bytes, four hex digits.
-    assert not macos_keychain.fits_stdin(service, account, longest[:-1] + "é")
+    run.assert_not_called()
 
 
 def test_set_password_raises_on_nonzero():
     with patch("claude_swap.macos_keychain.subprocess.run") as run:
-        run.return_value = _completed(45, stderr="nope")
-        with pytest.raises(macos_keychain.KeychainError):
-            macos_keychain.set_password("svc", "acct", "secret")
+        run.return_value = _completed(45, stderr="fake-secret")
+        with pytest.raises(macos_keychain.KeychainError, match="rc=45") as raised:
+            macos_keychain.set_password("svc", "acct", "fake-secret")
+        assert "fake-secret" not in str(raised.value)
 
 
 def test_set_get_roundtrip_hex_is_decodable():
@@ -230,21 +210,6 @@ def test_timeout_becomes_keychain_error(fn, args):
         with pytest.raises(macos_keychain.KeychainTimeout) as raised:
             getattr(macos_keychain, fn)(*args)
     assert isinstance(raised.value, macos_keychain.KeychainError)
-
-
-def test_set_password_timeout_keeps_the_command_line_out_of_a_traceback():
-    # The argv branch: the command line that timed out holds the secret as hex.
-    big = "x" * macos_keychain.SECURITY_STDIN_LINE_LIMIT
-
-    def timed_out(args, **kwargs):
-        raise subprocess.TimeoutExpired(cmd=args, timeout=5)
-
-    with patch("claude_swap.macos_keychain.subprocess.run", side_effect=timed_out):
-        with pytest.raises(macos_keychain.KeychainTimeout) as raised:
-            macos_keychain.set_password("svc", "acct", big)
-    rendered = "".join(traceback.format_exception(raised.value))
-    assert "timed out after" in rendered
-    assert big.encode().hex() not in rendered
 
 
 def test_item_exists_stays_false_on_timeout_and_missing_binary():

@@ -14,10 +14,24 @@ from claude_swap.update_check import (
     FAILURE_TTL,
     _detect_install_method,
     _installed_version_on_disk,
-    check_for_update,
+    _upstream_check_for_update as check_for_update,
     held_back_release_notice,
-    run_self_upgrade,
+    _upstream_run_self_upgrade as run_self_upgrade,
 )
+
+
+pytestmark = pytest.mark.usefixtures("registry_dist")
+
+@pytest.fixture(autouse=True)
+def current_update_opt_in(tmp_path, monkeypatch):
+    from claude_swap import paths
+    from claude_swap.settings import set_setting
+
+    root = tmp_path / "opted-in-settings"
+    monkeypatch.setattr(paths, "get_backup_root", lambda: root)
+    monkeypatch.setattr(paths, "get_legacy_backup_root", lambda: tmp_path / "absent-legacy")
+    set_setting(root, "updates.check", "true")
+
 
 
 def _make_pypi_response(version: str) -> MagicMock:
@@ -818,8 +832,7 @@ class _Dist:
         self._direct_url = direct_url
 
     def read_text(self, name):
-        assert name == "direct_url.json"
-        return self._direct_url
+        return self._direct_url if name == "direct_url.json" else None
 
 
 class TestInstallIdentity:
@@ -938,6 +951,38 @@ class TestUpgradeRestartsARunningMenuBar:
         assert "Menu bar restarted" in out
 
 
+@pytest.mark.parametrize("vcs_info", [{"vcs": "git", "commit_id": "2620efd5"}, {}])
+def test_vcs_install_skips_passive_update_and_refuses_upgrade(vcs_info, capsys):
+    direct = json.dumps({"url": "https://example.invalid/fork.git", "vcs_info": vcs_info})
+    with patch("importlib.metadata.distribution", return_value=_Dist(direct)), \
+         patch("claude_swap.update_check._detect_install_method", return_value="uv") as detect, \
+         patch("claude_swap.update_check.urllib.request.urlopen") as network, \
+         patch("claude_swap.update_check.subprocess.run") as run:
+        assert check_for_update("0.3.2") is None
+        assert capsys.readouterr() == ("", "")
+        assert run_self_upgrade("0.3.2") == 1
+
+    detect.assert_not_called()
+    network.assert_not_called()
+    run.assert_not_called()
+    assert "qsw claude upgrade" in capsys.readouterr().err
+
+
+def test_false_update_setting_skips_network_for_direct_call(tmp_path):
+    from claude_swap.settings import set_setting
+
+    set_setting(tmp_path, "updates.check", "false")
+    with patch("claude_swap.paths.get_backup_root", return_value=tmp_path), \
+         patch("claude_swap.update_check._detect_install_method", return_value="uv") as detect, \
+         patch("claude_swap.update_check.urllib.request.urlopen") as network, \
+         patch("claude_swap.update_check.subprocess.run") as run:
+        assert check_for_update("0.3.2") is None
+
+    detect.assert_not_called()
+    network.assert_not_called()
+    run.assert_not_called()
+
+
 @pytest.mark.parametrize("probe", ["_installed_version_on_disk", "_installed_identity_on_disk"])
 def test_upgrade_metadata_probe_runs_with_safe_path(probe):
     from claude_swap import update_check
@@ -946,3 +991,236 @@ def test_upgrade_metadata_probe_runs_with_safe_path(probe):
         run.return_value.stdout = '{"version": "1.6.0", "source": null}'
         assert getattr(update_check, probe)() is not None
     assert run.call_args.args[0][:3] == [update_check.sys.executable, "-P", "-c"]
+
+
+@pytest.mark.parametrize("origin", [
+    "missing-distribution", "missing-record", "deleted-direct-url", "unreadable",
+    "suppressed-permission-error",
+    "directory", "empty", "malformed", "unexpected", "local-wheel",
+])
+def test_unconfirmed_origin_refuses_update(registry_dist, origin, capsys):
+    from importlib import metadata
+
+    direct = registry_dist / "direct_url.json"
+    if origin == "missing-record":
+        (registry_dist / "RECORD").unlink()
+    elif origin == "deleted-direct-url":
+        with (registry_dist / "RECORD").open("a", encoding="utf-8") as record:
+            record.write(f"{registry_dist.name}/direct_url.json,,\n")
+    elif origin == "directory":
+        direct.mkdir()
+    elif origin == "suppressed-permission-error":
+        direct.touch()
+    elif origin in ("empty", "malformed", "unexpected", "local-wheel"):
+        direct.write_text({
+            "empty": "", "malformed": "{", "unexpected": "[]",
+            "local-wheel": '{"url": "file:///local.whl", "archive_info": {}}',
+        }[origin], encoding="utf-8")
+
+    class Distribution(metadata.PathDistribution):
+        def read_text(self, filename):
+            if filename == "direct_url.json":
+                if origin == "unreadable":
+                    raise PermissionError
+                if origin == "suppressed-permission-error":
+                    return None  # PathDistribution suppresses PermissionError.
+            return super().read_text(filename)
+
+    dist = Distribution(registry_dist)
+    with patch("importlib.metadata.distribution", return_value=dist) as distribution, \
+         patch("claude_swap.update_check._detect_install_method", return_value="uv") as detect, \
+         patch("claude_swap.update_check.urllib.request.urlopen") as network, \
+         patch("claude_swap.update_check.subprocess.run") as run:
+        if origin == "missing-distribution":
+            distribution.side_effect = metadata.PackageNotFoundError("claude-swap")
+        assert check_for_update("0.3.2") is None
+        assert capsys.readouterr() == ("", "")
+        assert run_self_upgrade("0.3.2") == 1
+
+    detect.assert_not_called()
+    network.assert_not_called()
+    run.assert_not_called()
+    assert "Registry install could not be verified" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("damage", [
+    "empty", "malformed", "wrong-name", "wrong-version", "foreign-record",
+])
+def test_unverifiable_registry_identity_blocks_both_update_paths(
+    registry_dist, damage, tmp_path, monkeypatch, capsys,
+):
+    metadata = registry_dist / "METADATA"
+    original = metadata.read_text(encoding="utf-8")
+    if damage == "foreign-record":
+        foreign = registry_dist.with_name("another_distribution-1.0.dist-info")
+        foreign.mkdir()
+        (foreign / "METADATA").write_text(original, encoding="utf-8")
+        record = f"{foreign.name}/METADATA,,\n{foreign.name}/RECORD,,\n"
+        (foreign / "RECORD").write_text(record, encoding="utf-8")
+        (registry_dist / "RECORD").write_text(record, encoding="utf-8")
+    else:
+        replacement = {
+            "empty": "",
+            "malformed": "invalid header\n" + original,
+            "wrong-name": original.replace("Name: claude-swap", "Name: another-distribution"),
+            "wrong-version": original.replace(
+                original.splitlines()[2], "Version: 0.0.0",
+            ),
+        }[damage]
+        assert replacement != original
+        metadata.write_text(replacement, encoding="utf-8")
+
+    monkeypatch.setattr("claude_swap.update_check.CACHE_PATH", tmp_path / "updates.json")
+    with patch("claude_swap.update_check._detect_install_method", return_value="pipx") as detect, \
+         patch("claude_swap.update_check.urllib.request.urlopen", return_value=_make_pypi_response("9.0.0")) as network, \
+         patch("claude_swap.update_check.subprocess.run") as run:
+        run.return_value.returncode = 9
+        hint = check_for_update("0.3.2")
+        upgrade_status = run_self_upgrade("0.3.2")
+
+    assert (hint, upgrade_status) == (None, 1)
+    assert "Registry install could not be verified" in capsys.readouterr().err
+    detect.assert_not_called()
+    network.assert_not_called()
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("document", [
+    '{"updates": {"check": false, "check": true}}',
+    '{"updates": {"check": false}, "updates": {"check": true}}',
+])
+def test_duplicate_update_keys_block_both_update_paths(tmp_path, capsys, document):
+    current = tmp_path / "current"
+    current.mkdir()
+    (current / "settings.json").write_text(document, encoding="utf-8")
+    for gate in ("passive", "upgrade"):
+        _assert_updates_blocked(gate, tmp_path / "legacy", current, capsys)
+
+
+@pytest.mark.parametrize("installer", ["uv", "pipx"])
+def test_false_update_setting_refuses_explicit_upgrade(tmp_path, capsys, installer):
+    from claude_swap.settings import set_setting
+
+    set_setting(tmp_path, "updates.check", "false")
+    with patch("claude_swap.paths.get_backup_root", return_value=tmp_path), \
+         patch("claude_swap.update_check._detect_install_method", return_value=installer) as detect, \
+         patch("claude_swap.update_check.urllib.request.urlopen") as network, \
+         patch("claude_swap.update_check.subprocess.run") as run:
+        assert run_self_upgrade("0.3.2") == 1
+
+    detect.assert_not_called()
+    network.assert_not_called()
+    run.assert_not_called()
+    assert "disabled by updates.check" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("gate", ["passive", "upgrade"])
+@pytest.mark.parametrize("legacy_policy", ["true", "false"])
+def test_separate_legacy_settings_block_updates(tmp_path, capsys, gate, legacy_policy):
+    from claude_swap.settings import set_setting
+
+    legacy = tmp_path / "legacy"
+    current = tmp_path / "current"
+    set_setting(legacy, "updates.check", legacy_policy)
+    set_setting(current, "updates.check", "true")
+    _assert_updates_blocked(gate, legacy, current, capsys)
+
+
+@pytest.mark.parametrize("gate", ["passive", "upgrade"])
+@pytest.mark.parametrize("contents", [None, '{}', '{"updates": {}}'])
+def test_missing_update_opt_in_blocks_updates(tmp_path, capsys, gate, contents):
+    current = tmp_path / "current"
+    if contents is not None:
+        current.mkdir()
+        (current / "settings.json").write_text(contents, encoding="utf-8")
+    _assert_updates_blocked(gate, tmp_path / "legacy", current, capsys)
+
+
+@pytest.mark.parametrize("gate", ["passive", "upgrade"])
+@pytest.mark.parametrize("bad_file, content", [
+    ("settings.json", b"{"),
+    ("settings.json", b""),
+    ("settings.json", b"[]"),
+    ("settings.json", b'{"updates": null}'),
+    ("settings.local.json", b'{"updates": {"check": "false"}}'),
+    ("settings.local.json", b"\xff"),
+    ("settings.local.json", None),
+])
+def test_invalid_settings_block_updates(tmp_path, monkeypatch, capsys, gate, bad_file, content):
+    from pathlib import Path
+
+    (tmp_path / "settings.json").write_text('{"updates": {"check": true}}', encoding="utf-8")
+    (tmp_path / "settings.local.json").write_text('{"ui": {}}', encoding="utf-8")
+    path = tmp_path / bad_file
+    if content is None:
+        real_read_text = Path.read_text
+
+        def read_text(self, *args, **kwargs):
+            if self == path:
+                raise PermissionError("test settings read denied")
+            return real_read_text(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", read_text)
+    else:
+        path.write_bytes(content)
+
+    _assert_updates_blocked(gate, tmp_path / "legacy", tmp_path, capsys)
+
+
+def _assert_updates_blocked(gate, legacy, current, capsys):
+    method = None if gate == "passive" else "uv"
+    with patch("claude_swap.paths.get_backup_root", return_value=current), \
+         patch("claude_swap.paths.get_legacy_backup_root", return_value=legacy), \
+         patch("claude_swap.update_check._detect_install_method", return_value=method) as detect, \
+         patch("claude_swap.update_check.urllib.request.urlopen") as network, \
+         patch("claude_swap.update_check.subprocess.run") as run:
+        network.return_value = _make_pypi_response("9.0.0")
+        run.return_value.returncode = 9
+        if gate == "passive":
+            assert check_for_update("0.3.2") is None
+        else:
+            assert run_self_upgrade("0.3.2") == 1
+            assert "disabled by updates.check" in capsys.readouterr().err
+
+    detect.assert_not_called()
+    network.assert_not_called()
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("gate", ["passive", "upgrade"])
+@pytest.mark.parametrize("root_name", ["legacy", "current"])
+@pytest.mark.parametrize("state", ["dangling", "symlink", "regular-file", "unreadable"])
+def test_unavailable_settings_root_blocks_updates(tmp_path, monkeypatch, capsys, gate, root_name, state):
+    import os
+
+    root = tmp_path / root_name
+    if root_name == "legacy":
+        from claude_swap.settings import set_setting
+
+        set_setting(tmp_path / "current", "updates.check", "true")
+    if state in ("dangling", "symlink"):
+        target = tmp_path / "target"
+        if state == "symlink":
+            target.mkdir()
+            (target / "settings.json").write_text('{"updates": {"check": true}}', encoding="utf-8")
+        try:
+            root.symlink_to(target, target_is_directory=True)
+        except OSError:
+            if os.name == "nt":
+                pytest.skip("symlink creation unavailable")
+            raise
+    elif state == "regular-file":
+        root.write_text("{}", encoding="utf-8")
+    else:
+        root.mkdir()
+        (root / "settings.json").write_text('{"updates": {"check": true}}', encoding="utf-8")
+        real_scandir = os.scandir
+
+        def scandir(path):
+            if path == root:
+                raise PermissionError("test settings directory read denied")
+            return real_scandir(path)
+
+        monkeypatch.setattr(os, "scandir", scandir)
+
+    _assert_updates_blocked(gate, tmp_path / "legacy", tmp_path / "current", capsys)

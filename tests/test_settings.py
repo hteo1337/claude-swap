@@ -247,15 +247,25 @@ class TestRunSettings:
 
 
 class TestUpdateSettings:
-    def test_missing_file_checks(self, tmp_path: Path):
-        assert load_update_settings(tmp_path) == UpdateSettings(check=True)
+    def test_missing_root_disables_updates(self, tmp_path: Path):
+        assert load_update_settings(tmp_path / "absent") == UpdateSettings(check=False)
+
+    def test_existing_root_needs_an_explicit_opt_in(self, tmp_path: Path):
+        assert load_update_settings(tmp_path) == UpdateSettings(check=False)
+        (tmp_path / "settings.local.json").write_text("{}", encoding="utf-8")
+        assert load_update_settings(tmp_path) == UpdateSettings(check=False)
 
     def test_reads_false(self, tmp_path: Path):
         settings_path(tmp_path).write_text(json.dumps({"updates": {"check": False}}))
         assert load_update_settings(tmp_path).check is False
 
-    def test_non_boolean_falls_back_to_default(self, tmp_path: Path):
+    def test_non_boolean_disables_updates(self, tmp_path: Path):
         settings_path(tmp_path).write_text(json.dumps({"updates": {"check": "false"}}))
+        assert load_update_settings(tmp_path).check is False
+
+    def test_local_settings_override_a_valid_base(self, tmp_path: Path):
+        settings_path(tmp_path).write_text('{"updates": {"check": false}}')
+        (tmp_path / "settings.local.json").write_text('{"updates": {"check": true}}')
         assert load_update_settings(tmp_path).check is True
 
     def test_set_and_unset_updates_check(self, tmp_path: Path):
@@ -265,6 +275,7 @@ class TestUpdateSettings:
         assert load_update_settings(tmp_path).check is False
         assert unset_setting(tmp_path, "updates.check") is True
         assert "updates" not in json.loads(settings_path(tmp_path).read_text())
+        assert load_update_settings(tmp_path).check is False
 
 
 class TestUsageSettings:

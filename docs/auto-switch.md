@@ -39,6 +39,8 @@ To hold an account out of rotation yourself — a work account you don't want to
 
 By default only the account-wide 5h/7d windows drive switching. If you work on one model and hit its **weekly per-model limit** first (e.g. Fable), add `--model Fable` (or `cswap config set autoswitch.model Fable`) to fold that model's window into the decision, so it switches off an account whose model quota is spent even while its 5h/7d windows still have room.
 
+`cswap config set autoswitch.model` accepts a model name or comma-separated names. Invalid stored model values appear as `<redacted>` in config output, including when removing a local override reveals one from the base settings. Switching ignores an invalid stored model value. The `--model` option on `cswap switch` and `cswap auto` uses the same validation.
+
 **Model names** are Anthropic's own per-model `display_name`s, matched case-insensitively. The exact strings for your accounts are the per-model rows in `cswap list` (e.g. a line reading `Fable: 100%`).
 
 A setup-token account (`cswap add-token`) has a Fable row only with `usage.fableProbe` on, next to `usage.headerProbe`. Without it, `--model Fable` leaves that account's reading shown but not used for switching.

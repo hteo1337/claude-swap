@@ -20,7 +20,6 @@ from unittest.mock import patch
 import pytest
 
 from claude_swap import macos_keychain as _macos_keychain
-from claude_swap import oauth as _oauth
 from claude_swap import paths as _paths
 
 
@@ -547,6 +546,32 @@ def block_real_keychain(request, monkeypatch):
     yield store
 
 
+_real_set_keychain_password = _macos_keychain.set_password
+
+
+@pytest.fixture
+def keychain_stdin_writer(block_real_keychain, monkeypatch):
+    """Use the real write-size check with a fake interactive security process."""
+    import shlex
+    import subprocess
+
+    def fake_run(argv, *, input, **kwargs):
+        assert argv == ["/usr/bin/security", "-i"]
+        (
+            command, update, account_flag, account,
+            service_flag, service, value_flag, value,
+        ) = shlex.split(input)
+        assert (command, update, account_flag, service_flag, value_flag) == (
+            "add-generic-password", "-U", "-a", "-s", "-X"
+        )
+        block_real_keychain.set_password(service, account, bytes.fromhex(value).decode())
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(_macos_keychain.spawn, "run", fake_run)
+    monkeypatch.setattr(_macos_keychain, "set_password", _real_set_keychain_password)
+    return block_real_keychain
+
+
 @pytest.fixture(autouse=True)
 def block_real_oauth_profile_fetch(request, monkeypatch):
     """Safety net: no test may make a live ``/api/oauth/profile`` request.
@@ -782,41 +807,27 @@ def _unreachable_urlopen(*args, **kwargs):
     The getaddrinfo guard cannot see a loopback egress proxy (urllib then
     resolves only the proxy), so a fetch still went out: ~0.8 s each on a
     host with a proxy, the fake token on the vendor on CI. A test that needs
-    an answer patches ``urllib.request.urlopen`` itself, over this.
+    an answer patches the transport it exercises, over this guard.
     """
     raise urllib.error.URLError("network blocked under test")
 
 
+_real_opener_open = urllib.request.OpenerDirector.open
+urllib.request.OpenerDirector.open = _unreachable_urlopen
 urllib.request.urlopen = _unreachable_urlopen
-
-_real_open_no_redirect = _oauth.open_no_redirect
-
-
-def _open_no_redirect_through_urlopen(req, timeout):
-    """``oauth.open_no_redirect`` sends through an opener of its own, which
-    neither the guard above nor a test's stand-in for
-    ``urllib.request.urlopen`` would catch. Under test it goes through
-    ``urllib.request.urlopen``, whatever that is when the call is made."""
-    return urllib.request.urlopen(req, timeout=timeout)
-
-
-_oauth.open_no_redirect = _open_no_redirect_through_urlopen
 
 
 @pytest.fixture
-def real_open_no_redirect(monkeypatch):
-    """Put the real ``oauth.open_no_redirect`` back, for a test of its
-    redirect handling against loopback servers. Proxies are switched off for
-    it, so a loopback address is dialled directly."""
-    for name in ("http_proxy", "https_proxy", "all_proxy"):
-        monkeypatch.delenv(name, raising=False)
-        monkeypatch.delenv(name.upper(), raising=False)
-    monkeypatch.delenv("NO_PROXY", raising=False)
-    monkeypatch.setenv("no_proxy", "*")
-    _oauth._no_redirect_opener.cache_clear()  # the opener reads proxies when built
-    monkeypatch.setattr(_oauth, "open_no_redirect", _real_open_no_redirect)
+def loopback_http(monkeypatch):
+    """Use real urllib transport for the test's loopback servers only."""
+    from claude_swap.oauth import _no_redirect_opener
+
+    _no_redirect_opener.cache_clear()
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {})
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", _real_opener_open)
+    monkeypatch.setattr(urllib.request, "urlopen", urllib.request.build_opener().open)
     yield
-    _oauth._no_redirect_opener.cache_clear()
+    _no_redirect_opener.cache_clear()
 
 
 @pytest.fixture(autouse=True)
@@ -1064,3 +1075,30 @@ def _crossing_clock(reads):
         return tick
 
     return clock
+
+
+@pytest.fixture
+def registry_dist(monkeypatch, tmp_path):
+    """Provide an installed-wheel RECORD with no direct URL."""
+    from importlib import metadata
+
+    from claude_swap import __version__
+
+    info = tmp_path / f"claude_swap-{__version__}.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text(
+        f"Metadata-Version: 2.4\nName: claude-swap\nVersion: {__version__}\n",
+        encoding="utf-8",
+    )
+    (info / "RECORD").write_text(
+        f"{info.name}/METADATA,,\n{info.name}/RECORD,,\n", encoding="utf-8"
+    )
+    real_distribution = metadata.distribution
+
+    def distribution(name):
+        if name == "claude-swap":
+            return metadata.PathDistribution(info)
+        return real_distribution(name)
+
+    monkeypatch.setattr(metadata, "distribution", distribution)
+    return info

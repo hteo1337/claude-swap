@@ -30,6 +30,7 @@ import json
 import logging
 import math
 import os
+import re
 import stat
 import sys
 from dataclasses import dataclass
@@ -116,11 +117,9 @@ class RunSettings:
 
 @dataclass(frozen=True)
 class UpdateSettings:
-    """Update notification (``updates`` section). ``check`` turns the daily
-    PyPI lookup behind the "newer version available" hint on or off;
-    ``cswap upgrade`` works either way."""
+    """Stored update preference retained for compatibility with upstream."""
 
-    check: bool = True
+    check: bool = False
 
 
 @dataclass(frozen=True)
@@ -140,7 +139,7 @@ class UsageSettings:
     ``header_probe`` on.
 
     ``request_log``: log one INFO line per usage endpoint request (outcome,
-    slot, a token tag, process, request and cf-ray ids) so a 429 can be traced
+    slot, a token tag, process, and safe quota headers) so a 429 can be traced
     to what sent it. Off by default; it adds no request.
     """
 
@@ -260,7 +259,7 @@ SETTING_SPECS: dict[str, SettingSpec] = {
         ),
         SettingSpec(
             "updates", "check", "check", "bool",
-            help="Check PyPI once a day and print a hint when a newer release exists",
+            help="Compatibility setting; updates are managed by QuotaSwap",
         ),
         SettingSpec(
             "usage", "headerProbe", "header_probe", "bool",
@@ -272,7 +271,7 @@ SETTING_SPECS: dict[str, SettingSpec] = {
         ),
         SettingSpec(
             "usage", "requestLog", "request_log", "bool",
-            help="Log one line per usage request (slot, token tag, request id, cf-ray) to trace a 429 (opt-in)",
+            help="Log one line per usage request (slot, token tag, quota status) to trace a 429 (opt-in)",
         ),
     )
 }
@@ -367,6 +366,17 @@ def _overlay(base: dict, local: dict) -> dict:
     return out
 
 
+_MODEL_NAME = re.compile(
+    r"(?:[a-z][a-z0-9._-]{0,63}|(?:[0-9.]+ )?[A-Za-z][A-Za-z0-9 ._()-]{0,63})",
+    re.ASCII,
+)
+_CREDENTIAL_FORM = re.compile(
+    r"(?i)(?:sk-(?:ant|proj|svcacct|live|test|[A-Za-z0-9_-]{12})|"
+    r"(?:oauth|access|refresh)[_-]?token\s*[:=]|"
+    r"(?:bearer|basic)\s+[A-Za-z0-9._+/=-]{12,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.)"
+)
+
+
 def parse_model_names(value: str | None) -> tuple[str, ...]:
     """Split a comma-separated model list, trimmed and case-insensitively
     deduped (first spelling wins). Shared by the auto engine and the manual
@@ -379,6 +389,17 @@ def parse_model_names(value: str | None) -> tuple[str, ...]:
         if name and name.lower() not in seen:
             seen[name.lower()] = name
     return tuple(seen.values())
+
+
+def valid_model_list(value: object) -> bool:
+    """Check every name in a model list without changing its spelling."""
+    if not isinstance(value, str) or not value.isprintable():
+        return False
+    names = [name for part in value.split(",") if (name := part.strip())]
+    return bool(names) and all(
+        len(name) <= 64 and _MODEL_NAME.fullmatch(name) and not _CREDENTIAL_FORM.search(name)
+        for name in names
+    )
 
 
 def _clamped(settings: AutoSwitchSettings) -> AutoSwitchSettings:
@@ -424,9 +445,8 @@ def _clamped(settings: AutoSwitchSettings) -> AutoSwitchSettings:
             else:
                 kwargs[spec.field] = bool(value)
         elif spec.kind == "string":
-            # A non-empty string keeps as-is; anything else reverts to default
-            # (None) so a null/garbage settings.json value disables the filter.
-            kwargs[spec.field] = value if isinstance(value, str) and value else spec.default
+            # The model filter is optional. Invalid stored names act like no filter.
+            kwargs[spec.field] = value if valid_model_list(value) else spec.default
         else:  # choice
             if value not in spec.choices:
                 _logger.warning(
@@ -443,15 +463,34 @@ def _read_raw(path: Path) -> dict:
     return _overlay(_read_file(path), _read_file(path.with_name(LOCAL_SETTINGS_FILENAME)))
 
 
-def _read_file(path: Path) -> dict:
+def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("settings file contains duplicate JSON keys")
+        result[key] = value
+    return result
+
+
+def _read_file(path: Path, *, strict: bool = False) -> dict:
     try:
-        raw = json.loads(path.read_text(encoding="utf-8").strip() or "{}")
+        text = path.read_text(encoding="utf-8")
+        if strict:
+            raw = json.loads(text, object_pairs_hook=_unique_json_object)
+        else:
+            raw = json.loads(text.strip() or "{}")
     except FileNotFoundError:
+        if strict:
+            raise
         return {}
     except (OSError, json.JSONDecodeError, UnicodeDecodeError) as e:
+        if strict:
+            raise
         _logger.warning("Could not read %s (%s); using defaults", path, e)
         return {}
     if not isinstance(raw, dict):
+        if strict:
+            raise ValueError("settings file is not a JSON object")
         _logger.warning("%s is not a JSON object; using defaults", path)
         return {}
     return raw
@@ -517,7 +556,10 @@ def log_unrecognized_keys(backup_root: Path) -> None:
 
 def load_settings(backup_root: Path) -> AutoSwitchSettings:
     """Load the autoswitch section; missing/corrupt file or fields → defaults."""
-    raw = _read_raw(settings_path(backup_root))
+    return _load_autoswitch(_read_raw(settings_path(backup_root)))
+
+
+def _load_autoswitch(raw: dict) -> AutoSwitchSettings:
     section = raw.get("autoswitch")
     if not isinstance(section, dict):
         return AutoSwitchSettings()
@@ -703,19 +745,41 @@ def explicit_share_history(backup_root: Path) -> bool | None:
 
 
 def load_update_settings(backup_root: Path) -> UpdateSettings:
-    """Load the updates section; missing/corrupt file or non-boolean → default."""
-    raw = _read_raw(settings_path(backup_root))
-    section = raw.get("updates")
-    default = UpdateSettings()
-    if not isinstance(section, dict):
-        return default
-    check = section.get("check", default.check)
-    if not isinstance(check, bool):
-        _logger.warning(
-            "settings.json: updates.check %r is not true or false; using %r",
-            check, default.check,
-        )
-        return default
+    """Enable updates only from an explicit boolean in readable settings."""
+    check = UpdateSettings().check
+    path = backup_root
+    try:
+        try:
+            root = backup_root.lstat()
+        except FileNotFoundError:
+            return UpdateSettings()
+        if not stat.S_ISDIR(root.st_mode) or (
+            getattr(root, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise ValueError("update settings root is not a plain directory")
+
+        # Open the directory to verify read access even when its settings
+        # filenames can be looked up through search permission alone.
+        with os.scandir(backup_root):
+            for path in (settings_path(backup_root), backup_root / LOCAL_SETTINGS_FILENAME):
+                try:
+                    path.lstat()
+                except FileNotFoundError:
+                    continue
+                if not stat.S_ISREG(path.stat().st_mode):
+                    raise ValueError("update settings file is not a regular file")
+                section = _read_file(path, strict=True).get("updates", {})
+                if not isinstance(section, dict):
+                    raise ValueError("updates section is not an object")
+                check = section.get("check", check)
+                if not isinstance(check, bool):
+                    raise ValueError("updates.check is not a boolean")
+        path = backup_root
+        if not os.path.samestat(root, backup_root.lstat()):
+            raise ValueError("update settings root changed during read")
+    except (OSError, ValueError, RecursionError):
+        _logger.warning("Could not load update settings from %s; updates are disabled", path)
+        return UpdateSettings(check=False)
     return UpdateSettings(check=check)
 
 
@@ -804,6 +868,8 @@ def parse_setting_value(spec: SettingSpec, raw_value: str):
                 f"{spec.dotted} expects a non-empty value; use "
                 f"'cswap config unset {spec.dotted}' to clear it"
             )
+        if spec.dotted == "autoswitch.model" and not valid_model_list(value):
+            raise ConfigError(f"{spec.dotted} expects a model name or comma-separated model names")
         return value
     try:
         value = int(raw_value) if spec.kind == "int" else float(raw_value)
@@ -901,17 +967,20 @@ def unset_setting(backup_root: Path, dotted_key: str) -> bool:
     return True
 
 
-def effective_settings(backup_root: Path) -> list[tuple[SettingSpec, object, bool]]:
+def effective_settings(
+    backup_root: Path, *, for_display: bool = False,
+) -> list[tuple[SettingSpec, object, bool]]:
     """(spec, effective value, explicitly set?) per key, in registry order.
 
     "Set" means the key is present in the merged settings.json plus
     settings.local.json — an explicit value equal to the default still counts
     — so `cswap config`'s "(default)" marker reflects the files, not value
-    equality.
+    equality. Display mode substitutes a placeholder for an invalid stored
+    model list, including one that the loader treats as absent.
     """
     raw = _read_raw(settings_path(backup_root))
     loaded = {
-        "autoswitch": load_settings(backup_root),
+        "autoswitch": _load_autoswitch(raw),
         "claude": load_claude_settings(backup_root),
         "ui": load_ui_settings(backup_root),
         "run": load_run_settings(backup_root),
@@ -922,7 +991,13 @@ def effective_settings(backup_root: Path) -> list[tuple[SettingSpec, object, boo
     for spec in SETTING_SPECS.values():
         section = raw.get(spec.section)
         is_set = isinstance(section, dict) and spec.json_key in section
-        rows.append((spec, getattr(loaded[spec.section], spec.field), is_set))
+        value = getattr(loaded[spec.section], spec.field)
+        if (
+            for_display and is_set and spec.dotted == "autoswitch.model"
+            and section[spec.json_key] is not None and value is None
+        ):
+            value = "<redacted>"
+        rows.append((spec, value, is_set))
     return rows
 
 

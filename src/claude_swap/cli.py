@@ -31,7 +31,7 @@ from claude_swap.printer import (
 from claude_swap.settings import (
     AUTOSWITCH_STRATEGIES,
     load_ui_settings,
-    load_update_settings,
+    valid_model_list,
 )
 from claude_swap.switcher import ClaudeAccountSwitcher
 
@@ -1254,6 +1254,13 @@ def _priority_command(argv: list[str]) -> None:
         sys.exit(130)
 
 
+def _model_option(value: str) -> str:
+    """Parse a model selection without including rejected input in the error."""
+    if not valid_model_list(value):
+        raise argparse.ArgumentTypeError("expects a model name or comma-separated model names")
+    return value
+
+
 def _auto_command(argv: list[str]) -> None:
     """Handle `cswap auto [--once] [--json] [...]`.
 
@@ -1338,6 +1345,7 @@ Defaults live in settings.json in the backup root; flags override them.
     )
     parser.add_argument(
         "--model",
+        type=_model_option,
         metavar="NAMES",
         help=(
             "Also switch when a per-model weekly limit is hit, not just the "
@@ -1605,7 +1613,7 @@ Examples:
         if action == "path":
             print(settings_write_path(root))
         elif action == "list":
-            rows = effective_settings(root)
+            rows = effective_settings(root, for_display=True)
             ignored = unrecognized_keys(root)
             if json_mode:
                 payload = {
@@ -1635,7 +1643,7 @@ Examples:
         elif action == "get":
             spec = setting_spec(args.key)
             value, is_set = next(
-                (v, s) for sp, v, s in effective_settings(root) if sp is spec
+                (v, s) for sp, v, s in effective_settings(root, for_display=True) if sp is spec
             )
             if json_mode:
                 payload = {
@@ -1673,7 +1681,7 @@ Examples:
             if unset_setting(root, args.key):
                 spec = setting_spec(args.key)
                 value, is_set = next(
-                    (v, s) for sp, v, s in effective_settings(root) if sp is spec
+                    (v, s) for sp, v, s in effective_settings(root, for_display=True) if sp is spec
                 )
                 # Only a changed choice reaches Claude Code's file, so an
                 # entry someone added by hand is not removed by clearing a
@@ -2118,7 +2126,7 @@ Commands:
   %(prog)s watch                      dashboard, opened on the live watch page
   %(prog)s menubar                    macOS menu bar app, kept running by launchd
   %(prog)s menubar --service-status   is it running? does it start at login?
-  %(prog)s upgrade                    self-upgrade to latest
+  %(prog)s upgrade                    directs you to the QuotaSwap updater
   %(prog)s purge                      remove all claude-swap data
 
 Aliases: ls=list  rm=remove  update=upgrade""",
@@ -2187,6 +2195,7 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
     )
     parser.add_argument(
         "--model",
+        type=_model_option,
         metavar="NAMES",
         help=(
             "With 'switch --strategy': also count these models' per-model "
@@ -2539,8 +2548,8 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
             "'menubar' or 'menubar --install-service'"
         )
 
-    # Self-upgrade runs before switcher init so we don't touch config/keychain
-    # just to upgrade the tool itself.
+    # Self-upgrade runs before switcher init. It reads the update policy
+    # without migrating account data or touching the Keychain.
     if args.upgrade:
         from claude_swap.update_check import run_self_upgrade
 
@@ -2696,22 +2705,6 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
     if args.json and payload is not None:
         print(json.dumps(payload, indent=2))
 
-    # Passive update notification (never fails). Skipped after --purge so we
-    # don't immediately recreate <backup_root>/cache/update_check.json inside
-    # the directory we just deleted. Skipped after --upgrade as a safety guard
-    # in case the dispatch is later refactored to fall through. Skipped when
-    # `updates.check` is false, so no request goes to PyPI at all.
-    if (
-        not args.purge
-        and not args.upgrade
-        and not args.json
-        and load_update_settings(paths.get_backup_root()).check
-    ):
-        from claude_swap.update_check import check_for_update
-
-        msg = check_for_update(__version__)
-        if msg:
-            print(f"\n{muted(msg)}", file=sys.stderr)
 
 
 if __name__ == "__main__":
