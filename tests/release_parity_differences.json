@@ -28,5 +28,45 @@
     "condition": "Condition 2 and round 1 provenance and duplicate-key validation",
     "description": "Reject a selected METADATA with the wrong identity and reject a duplicated opt-in in strict settings.",
     "paths": ["/duplicate_opt_in", "/verified_registry"]
+  },
+  "test_model_set_rejects_invalid_value_parity[credential-shaped]": {
+    "condition": "Re-review 12 blocking finding for autoswitch.model",
+    "description": "Refuse a malformed model input without echoing it and keep the previously stored model.",
+    "paths": ["/status", "/stderr", "/stdout", "/stored"]
+  },
+  "test_stored_model_display_parity[base-credential-shaped]": {
+    "condition": "Re-review 12 blocking finding for autoswitch.model",
+    "description": "Show a placeholder for the malformed stored model in config get and list, in text and JSON.",
+    "paths": ["/get_json/value", "/get_text", "/list_json/value", "/list_text"]
+  },
+  "test_stored_model_display_parity[overlay-credential-shaped]": {
+    "condition": "Re-review 12 blocking finding for autoswitch.model",
+    "description": "Show a placeholder for the malformed stored model in config get and list, in text and JSON.",
+    "paths": ["/get_json/value", "/get_text", "/list_json/value", "/list_text"]
+  },
+  "test_model_set_rejects_invalid_value_parity[invalid-grammar]": {
+    "condition": "Re-review 12 blocking finding for autoswitch.model",
+    "description": "Refuse a malformed model input without echoing it and keep the previously stored model.",
+    "paths": ["/status", "/stderr", "/stdout", "/stored"]
+  },
+  "test_model_set_rejects_invalid_value_parity[invalid-list-member]": {
+    "condition": "Re-review 12 blocking finding for autoswitch.model",
+    "description": "Refuse a list containing a malformed model name without echoing it and keep the previously stored model.",
+    "paths": ["/status", "/stderr", "/stdout", "/stored"]
+  },
+  "test_stored_model_display_parity[base-invalid-grammar]": {
+    "condition": "Re-review 12 blocking finding for autoswitch.model",
+    "description": "Show a placeholder for the malformed stored model in config get and list, in text and JSON.",
+    "paths": ["/get_json/value", "/get_text", "/list_json/value", "/list_text"]
+  },
+  "test_stored_model_display_parity[overlay-invalid-grammar]": {
+    "condition": "Re-review 12 blocking finding for autoswitch.model",
+    "description": "Show a placeholder for the malformed stored model in config get and list, in text and JSON.",
+    "paths": ["/get_json/value", "/get_text", "/list_json/value", "/list_text"]
+  },
+  "test_unset_reveals_base_model_parity[credential-shaped]": {
+    "condition": "Re-review 12 blocking finding for autoswitch.model",
+    "description": "Show a placeholder when removing the local model override exposes an invalid base value.",
+    "paths": ["/stdout"]
   }
 }

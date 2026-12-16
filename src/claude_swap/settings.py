@@ -30,6 +30,7 @@ import json
 import logging
 import math
 import os
+import re
 import stat
 import sys
 from dataclasses import dataclass
@@ -365,6 +366,17 @@ def _overlay(base: dict, local: dict) -> dict:
     return out
 
 
+_MODEL_NAME = re.compile(
+    r"(?:[a-z][a-z0-9._-]{0,63}|(?:[0-9.]+ )?[A-Za-z][A-Za-z0-9 ._()-]{0,63})",
+    re.ASCII,
+)
+_CREDENTIAL_FORM = re.compile(
+    r"(?i)(?:sk-(?:ant|proj|svcacct|live|test|[A-Za-z0-9_-]{12})|"
+    r"(?:oauth|access|refresh)[_-]?token\s*[:=]|"
+    r"(?:bearer|basic)\s+[A-Za-z0-9._+/=-]{12,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.)"
+)
+
+
 def parse_model_names(value: str | None) -> tuple[str, ...]:
     """Split a comma-separated model list, trimmed and case-insensitively
     deduped (first spelling wins). Shared by the auto engine and the manual
@@ -377,6 +389,16 @@ def parse_model_names(value: str | None) -> tuple[str, ...]:
         if name and name.lower() not in seen:
             seen[name.lower()] = name
     return tuple(seen.values())
+
+
+def _valid_model_list(value: object) -> bool:
+    if not isinstance(value, str) or not value.isprintable():
+        return False
+    names = [name for part in value.split(",") if (name := part.strip())]
+    return bool(names) and all(
+        len(name) <= 64 and _MODEL_NAME.fullmatch(name) and not _CREDENTIAL_FORM.search(name)
+        for name in names
+    )
 
 
 def _clamped(settings: AutoSwitchSettings) -> AutoSwitchSettings:
@@ -843,6 +865,8 @@ def parse_setting_value(spec: SettingSpec, raw_value: str):
                 f"{spec.dotted} expects a non-empty value; use "
                 f"'cswap config unset {spec.dotted}' to clear it"
             )
+        if spec.dotted == "autoswitch.model" and not _valid_model_list(value):
+            raise ConfigError(f"{spec.dotted} expects a model name or comma-separated model names")
         return value
     try:
         value = int(raw_value) if spec.kind == "int" else float(raw_value)
@@ -940,13 +964,16 @@ def unset_setting(backup_root: Path, dotted_key: str) -> bool:
     return True
 
 
-def effective_settings(backup_root: Path) -> list[tuple[SettingSpec, object, bool]]:
+def effective_settings(
+    backup_root: Path, *, for_display: bool = False,
+) -> list[tuple[SettingSpec, object, bool]]:
     """(spec, effective value, explicitly set?) per key, in registry order.
 
     "Set" means the key is present in the merged settings.json plus
     settings.local.json — an explicit value equal to the default still counts
     — so `cswap config`'s "(default)" marker reflects the files, not value
-    equality.
+    equality. Display mode substitutes a placeholder for an invalid stored
+    model list, including one that the loader treats as absent.
     """
     raw = _read_raw(settings_path(backup_root))
     loaded = {
@@ -961,7 +988,12 @@ def effective_settings(backup_root: Path) -> list[tuple[SettingSpec, object, boo
     for spec in SETTING_SPECS.values():
         section = raw.get(spec.section)
         is_set = isinstance(section, dict) and spec.json_key in section
-        rows.append((spec, getattr(loaded[spec.section], spec.field), is_set))
+        value = getattr(loaded[spec.section], spec.field)
+        if for_display and is_set and spec.dotted == "autoswitch.model":
+            stored = section[spec.json_key]
+            if stored is not None and not _valid_model_list(stored):
+                value = "<redacted>"
+        rows.append((spec, value, is_set))
     return rows
 
 

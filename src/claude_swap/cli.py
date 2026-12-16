@@ -1604,7 +1604,7 @@ Examples:
         if action == "path":
             print(settings_write_path(root))
         elif action == "list":
-            rows = effective_settings(root)
+            rows = effective_settings(root, for_display=True)
             ignored = unrecognized_keys(root)
             if json_mode:
                 payload = {
@@ -1634,7 +1634,7 @@ Examples:
         elif action == "get":
             spec = setting_spec(args.key)
             value, is_set = next(
-                (v, s) for sp, v, s in effective_settings(root) if sp is spec
+                (v, s) for sp, v, s in effective_settings(root, for_display=True) if sp is spec
             )
             if json_mode:
                 payload = {
@@ -1672,7 +1672,7 @@ Examples:
             if unset_setting(root, args.key):
                 spec = setting_spec(args.key)
                 value, is_set = next(
-                    (v, s) for sp, v, s in effective_settings(root) if sp is spec
+                    (v, s) for sp, v, s in effective_settings(root, for_display=True) if sp is spec
                 )
                 # Only a changed choice reaches Claude Code's file, so an
                 # entry someone added by hand is not removed by clearing a

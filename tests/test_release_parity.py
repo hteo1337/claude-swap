@@ -317,24 +317,24 @@ def test_dashboard_signin_outcomes_parity(
     _observe(request, output)
 
 
-def test_settings_display_and_history_parity(request, temp_home, tmp_path, monkeypatch, fixture_cli):
+def test_settings_display_and_history_parity(request, tmp_path, fixture_cli):
     import json
 
     switcher = SimpleNamespace(backup_dir=tmp_path)
-    marker = "sk-ant-oat01-synthetic-model-setting-marker"
-    config_set = fixture_cli("config", "set", "autoswitch.model", marker, switcher=switcher)
+    base_model = "Fable, Claude Opus 4.7"
+    config_set = fixture_cli("config", "set", "autoswitch.model", base_model, switcher=switcher)
     assert config_set[0] == 0
     first = fixture_cli("config", "list", "--json", switcher=switcher)
     payload = json.loads(first[1])
     assert payload["path"] == str(tmp_path / "settings.json")
     payload["path"] = "<fixture>/settings.json"
     model, = [row for row in payload["settings"] if row["key"] == "autoswitch.model"]
-    assert model["value"] == marker
+    assert model["value"] == base_model
     (tmp_path / "settings.local.json").write_text(
         json.dumps({"autoswitch": {"model": "Sonnet"}}), encoding="utf-8",
     )
     unset = fixture_cli("config", "unset", "autoswitch.model", switcher=switcher)
-    assert unset[0] == 0 and marker in unset[1]
+    assert unset[0] == 0 and base_model in unset[1]
     get = fixture_cli("config", "get", "autoswitch.model", "--json", switcher=switcher)
     normal = fixture_cli("config", "set", "autoswitch.model", "Opus", switcher=switcher)
     assert normal[0] == 0 and "Opus" in normal[1]
@@ -348,6 +348,95 @@ def test_settings_display_and_history_parity(request, temp_home, tmp_path, monke
         "set": config_set, "list": payload, "get": get, "unset": unset,
         "normal": normal, "history": history,
     })
+
+
+@pytest.fixture
+def model_config(tmp_path, fixture_cli):
+    switcher = SimpleNamespace(backup_dir=tmp_path)
+    return lambda *args: fixture_cli("config", *args, switcher=switcher)
+
+
+@pytest.mark.parametrize("value", [
+    pytest.param("sk-ant-oat01-synthetic-model-setting-marker", id="credential-shaped"),
+    pytest.param("Not/An/Accepted/Model", id="invalid-grammar"),
+    pytest.param("K, K", id="invalid-list-member"),
+])
+def test_model_set_rejects_invalid_value_parity(request, tmp_path, model_config, value):
+    import json
+
+    assert model_config("set", "autoswitch.model", "Sonnet")[0] == 0
+    settings = tmp_path / "settings.json"
+    before = settings.read_bytes()
+
+    code, stdout, stderr = model_config("set", "autoswitch.model", value)
+    current = json.loads(settings.read_text())["autoswitch"]["model"]
+    if os.environ.get("CSWAP_PARITY_BASELINE"):
+        assert code == 0 and value in stdout and current == value
+    else:
+        assert code == 1 and not stdout
+        assert value not in stderr and "expects a model name" in stderr
+        assert settings.read_bytes() == before and current == "Sonnet"
+    _observe(request, {"status": code, "stdout": stdout, "stderr": stderr, "stored": current})
+
+
+@pytest.mark.parametrize("value", [
+    pytest.param("sk-ant-oat01-synthetic-model-setting-marker", id="credential-shaped"),
+    pytest.param("Other/invalid/model", id="invalid-grammar"),
+    pytest.param("Opus", id="single-model"),
+    pytest.param("Fable, Claude Opus 4.7", id="model-list"),
+])
+@pytest.mark.parametrize("overlay", [False, True], ids=["base", "overlay"])
+def test_stored_model_display_parity(request, tmp_path, model_config, value, overlay):
+    import json
+
+    base = tmp_path / "settings.json"
+    assert model_config("set", "autoswitch.model", "Sonnet")[0] == 0
+    path = base.with_name("settings.local.json") if overlay else base
+    path.write_text(json.dumps({"autoswitch": {"model": value}}), encoding="utf-8")
+    initial = path.read_bytes()
+
+    get_text = model_config("get", "autoswitch.model")
+    get_json = model_config("get", "autoswitch.model", "--json")
+    list_text = model_config("list")
+    list_json = model_config("list", "--json")
+    assert all(code == 0 and not stderr for code, _, stderr in (get_text, get_json, list_text, list_json))
+    listing, = [line.split(maxsplit=1)[1].strip() for line in list_text[1].splitlines()
+                if line.startswith("autoswitch.model ")]
+    row, = [row for row in json.loads(list_json[1])["settings"] if row["key"] == "autoswitch.model"]
+    observed = {"get_text": get_text[1].strip(), "get_json": json.loads(get_json[1]),
+                "list_text": listing, "list_json": row}
+    expected = value if (
+        os.environ.get("CSWAP_PARITY_BASELINE") or value in {"Opus", "Fable, Claude Opus 4.7"}
+    ) else "<redacted>"
+    assert observed["get_text"] == observed["list_text"] == expected
+    assert row == {"key": "autoswitch.model", "value": expected, "isSet": True}
+    assert observed["get_json"] == {"schemaVersion": 1, **row}
+    if expected == "<redacted>":
+        assert value not in list_text[1] + list_json[1]
+    assert path.read_bytes() == initial
+    _observe(request, observed)
+
+
+@pytest.mark.parametrize("value", [
+    pytest.param("sk-ant-oat01-synthetic-unset-model-marker", id="credential-shaped"),
+    pytest.param("Opus", id="normal-model"),
+])
+def test_unset_reveals_base_model_parity(request, tmp_path, model_config, value):
+    import json
+
+    base = tmp_path / "settings.json"
+    base.write_text(json.dumps({"autoswitch": {"model": value}}), encoding="utf-8")
+    initial = base.read_bytes()
+    overlay = base.with_name("settings.local.json")
+    overlay.write_text(json.dumps({"autoswitch": {"model": "Sonnet"}}), encoding="utf-8")
+
+    code, stdout, stderr = model_config("unset", "autoswitch.model")
+    expected = value if os.environ.get("CSWAP_PARITY_BASELINE") or value == "Opus" else "<redacted>"
+    assert code == 0 and not stderr
+    assert stdout.strip() == f"autoswitch.model unset (now {expected}, from settings.json)"
+    assert "autoswitch" not in json.loads(overlay.read_text())
+    assert base.read_bytes() == initial
+    _observe(request, {"stdout": stdout})
 
 
 @pytest.mark.parametrize("command", ["upgrade", "update", "--upgrade"])
