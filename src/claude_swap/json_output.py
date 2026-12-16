@@ -18,7 +18,7 @@ from claude_swap.diagnostics import (
     diagnostic_status, exception_summary,
     public_error_message, rendered_diagnostic,
 )
-from claude_swap.identity_format import slot_text, valid_email, valid_organization_uuid
+from claude_swap.identity_format import EMAIL_ADDRESS, capture_email, slot_text, valid_organization_uuid
 from claude_swap.models import AccountPolicy
 from claude_swap.poll_policy import parse_reset_ts
 from claude_swap.settings import MODEL_NAME_PATTERN
@@ -96,7 +96,11 @@ def bounded_json(value: object, field: str = "") -> object:
         if field == "unclaimedCredentials":
             return diagnostic_stash_id(value)
         if field == "email":
-            return value if value == "" or valid_email(value) else "<redacted>"
+            if value == "":
+                return value
+            if capture_email(value):
+                return diagnostic_data(value, EMAIL_ADDRESS, limit=len(value))
+            return "<redacted>"
         if field == "organizationUuid":
             return value if valid_organization_uuid(value) else "<redacted>"
         if field in {"account", "number"}:

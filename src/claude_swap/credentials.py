@@ -37,6 +37,7 @@ from claude_swap.exceptions import (
 from claude_swap.fsutil import atomic_write_text
 from claude_swap.models import Platform
 from claude_swap.paths import (
+    account_backup_filename,
     get_claude_config_home,
     get_credentials_path,
     get_default_claude_config_home,
@@ -1297,7 +1298,8 @@ class CredentialStore:
     # therefore reconciles the ``.enc`` away (correctness-critical, not best-effort).
 
     def _backup_enc_path(self, account_num: str, email: str) -> Path:
-        return self._host.credentials_dir / f".creds-{account_num}-{email}.enc"
+        name = account_backup_filename(".creds", account_num, email, ".enc")
+        return self._host.credentials_dir / name
 
     def _backup_username(self, account_num: str, email: str) -> str:
         return f"account-{account_num}-{email}"
@@ -1802,7 +1804,7 @@ class CredentialStore:
     # classified as safe but weren't.
 
     def _prev_backup_path(self, account_num: str, email: str) -> Path:
-        return self._host.credentials_dir / f".creds-{account_num}-{email}.enc.prev"
+        return self._backup_enc_path(account_num, email).with_suffix(".enc.prev")
 
     def _prev_backup_username(self, account_num: str, email: str) -> str:
         return f"{self._backup_username(account_num, email)}.prev"

@@ -41,6 +41,7 @@ from claude_swap.printer import (
 from claude_swap.settings import (
     AUTOSWITCH_STRATEGIES,
     load_ui_settings,
+    setting_value_for_display,
 )
 from claude_swap.switcher import ClaudeAccountSwitcher
 
@@ -1268,11 +1269,15 @@ def _print_threshold_table(switcher: ClaudeAccountSwitcher) -> None:
     The global line is printed unconditionally: an operator reading a list of
     overrides needs to know what the accounts *without* one are using.
     """
-    from claude_swap.settings import load_settings
+    from claude_swap.settings import effective_settings, format_setting_value
 
-    default = load_settings(switcher.backup_dir).threshold
+    default = next(
+        value for spec, value, _ in effective_settings(switcher.backup_dir, for_display=True)
+        if spec.dotted == "autoswitch.threshold"
+    )
+    label = f"{default:g}%" if isinstance(default, (int, float)) else format_setting_value(default)
     print(bolded("Switch-away thresholds:"))
-    print(f"  {dimmed('global default')}  {default:g}%")
+    print(f"  {dimmed('global default')}  {label}")
 
     rows = sorted(
         (
@@ -1462,7 +1467,9 @@ Defaults live in settings.json in the backup root; flags override them.
     )
     args = parser.parse_args(argv)
 
-    from claude_swap.autoswitch import AutoSwitchEngine, AutoSwitchEvent, pct_label
+    from claude_swap.autoswitch import (
+        AutoSwitchEngine, AutoSwitchEvent, setting_interval_label, setting_threshold_label,
+    )
     from claude_swap.paths import get_claude_settings_path
     from claude_swap.printer import accent, yellowed
     from claude_swap.settings import (
@@ -1507,14 +1514,16 @@ Defaults live in settings.json in the backup root; flags override them.
         signal.signal(signal.SIGTERM, lambda *_: engine.stop())
         if not args.json:
             weekly = (
-                f", weekly {pct_label(settings.weekly_threshold)}%"
+                ", weekly " + setting_threshold_label("autoswitch.weeklyThreshold", settings.weekly_threshold)
                 if settings.weekly_threshold is not None
                 else ""
             )
+            threshold = setting_threshold_label("autoswitch.threshold", settings.threshold)
+            interval = setting_interval_label(settings.interval_seconds)
             print(
                 dimmed(
-                    f"Auto-switch running: threshold {pct_label(settings.threshold)}%"
-                    f"{weekly}, every {settings.interval_seconds:.0f}s"
+                    f"Auto-switch running: threshold {threshold}"
+                    f"{weekly}, every {interval}"
                     f"{' (dry-run)' if args.dry_run else ''} — Ctrl-C to stop"
                 )
             )
@@ -1734,7 +1743,8 @@ Examples:
             value = set_setting(root, args.key, args.value)
             if args.key == dialog_key:
                 apply_account_dialog(root, value, stored_before=dialog_stored)
-            print(f"{args.key} = {format_setting_value(value)}")
+            displayed = setting_value_for_display(args.key, value)
+            print(f"{args.key} = {format_setting_value(displayed)}")
             usage = load_usage_settings(root)
             if (
                 args.key.startswith("usage.")
@@ -1755,13 +1765,16 @@ Examples:
             if unset_setting(root, args.key):
                 spec = setting_spec(args.key)
                 value, is_set = next(
-                    (v, s) for sp, v, s in effective_settings(root) if sp is spec
+                    (v, s) for sp, v, s in effective_settings(root, for_display=True)
+                    if sp is spec
                 )
                 # Only a changed choice reaches Claude Code's file, so an
                 # entry someone added by hand is not removed by clearing a
                 # key that never asked for it.
-                if args.key == dialog_key and value != dialog_before:
-                    apply_account_dialog(root, value, stored_before=dialog_stored)
+                if args.key == dialog_key:
+                    dialog_after = load_claude_settings(root).disable_account_dialog
+                    if dialog_after != dialog_before:
+                        apply_account_dialog(root, dialog_after, stored_before=dialog_stored)
                 # With settings.local.json in play, settings.json may still set it.
                 now = (
                     f"now {format_setting_value(value)}, from settings.json"
@@ -1771,7 +1784,9 @@ Examples:
                 print(f"{args.key} unset ({now})")
             else:
                 spec = setting_spec(args.key)
-                from_base = any(s for sp, _, s in effective_settings(root) if sp is spec)
+                from_base = any(
+                    s for sp, _, s in effective_settings(root, for_display=True) if sp is spec
+                )
                 why = (
                     "is set in settings.json, which this command does not write"
                     if from_base
@@ -2694,7 +2709,8 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
                 model_source=model_source,
             )
             if payload is not None and models:
-                payload["models"] = list(models)
+                displayed = setting_value_for_display("autoswitch.model", ", ".join(models))
+                payload["models"] = list(models) if displayed != "<redacted>" else [displayed]
                 payload["modelSource"] = model_source
         elif args.switch_to:
             payload = switcher.switch_to(

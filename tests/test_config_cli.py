@@ -676,3 +676,23 @@ def test_config_model_setting_keeps_normal_names(temp_home, capsys):
     assert row["value"] == value
     code, out, _ = _run(["get", "autoswitch.model"], capsys)
     assert code == 0 and out.strip() == value
+
+
+@pytest.mark.parametrize("valid", [False, True], ids=["invalid-base", "normal-base"])
+def test_config_unset_renders_the_revealed_base_model(temp_home, capsys, valid):
+    marker = "sk-ant-oat01-synthetic-unset-model-marker"
+    base = _settings_file(capsys)
+    base.parent.mkdir(parents=True, exist_ok=True)
+    base_value = "Opus" if valid else marker
+    base.write_text(json.dumps({"autoswitch": {"model": base_value}}))
+    overlay = base.with_name("settings.local.json")
+    overlay.write_text(json.dumps({"autoswitch": {"model": "Sonnet"}}))
+
+    code, out, err = _run(["unset", "autoswitch.model"], capsys)
+
+    assert code == 0
+    assert marker not in out + err
+    displayed = "Opus" if valid else "<redacted>"
+    assert f"now {displayed}, from settings.json" in out
+    assert "autoswitch" not in json.loads(overlay.read_text())
+    assert json.loads(base.read_text())["autoswitch"]["model"] == base_value

@@ -77,6 +77,7 @@ from claude_swap.settings import (
     atomic_write_json,
     log_unrecognized_keys,
     parse_model_names,
+    setting_value_for_display,
 )
 from claude_swap.switcher import ClaudeAccountSwitcher
 from claude_swap.usage_store import (
@@ -235,6 +236,16 @@ def pct_label(value: float) -> str:
     Displayed comparisons must format BOTH sides with this helper — mixing
     formatters can render an impossible "85.5556% < 85.555555%"."""
     return authored_message("{:.10g}", value)
+
+
+def setting_threshold_label(key: str, value: float) -> str:
+    displayed = setting_value_for_display(key, value)
+    return f"{pct_label(displayed)}%" if isinstance(displayed, (float, int)) else str(displayed)
+
+
+def setting_interval_label(value: float) -> str:
+    displayed = setting_value_for_display("autoswitch.intervalSeconds", value)
+    return f"{displayed:.0f}s" if isinstance(displayed, (float, int)) else str(displayed)
 
 
 def _below_line_detail(

@@ -1797,6 +1797,23 @@ class TestJsonOutputCli:
         assert out["modelSource"] == "cli"
         assert out["switched"] is True
 
+    def test_switch_json_redacts_invalid_stored_model(self, capsys):
+        from claude_swap.settings import AutoSwitchSettings
+
+        marker = "sk-ant-oat01-synthetic-switch-model-marker"
+        with patch("claude_swap.cli.ClaudeAccountSwitcher") as switcher_cls, \
+             patch.object(sys, "argv", ["claude-swap", "--switch", "--strategy", "best", "--json"]), \
+             patch("os.geteuid", return_value=1000, create=True), \
+             patch("claude_swap.settings.load_settings", return_value=AutoSwitchSettings(model=marker)), \
+             patch("claude_swap.update_check.check_for_update", return_value=None):
+            switcher_cls.return_value.switch.return_value = {"schemaVersion": 1, "switched": True}
+            cli.main()
+
+        output = capsys.readouterr()
+        assert marker not in output.out + output.err
+        assert json.loads(output.out)["models"] == ["<redacted>"]
+        assert json.loads(output.out)["modelSource"] == "autoswitch.model"
+
     def test_error_envelope_on_stdout_with_exit_1(self, capsys):
         from claude_swap.exceptions import ConfigError
 

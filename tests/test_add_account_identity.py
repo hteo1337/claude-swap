@@ -16,6 +16,7 @@ token is this") and is used by the autoswitch identity oracle. add_account
 does not call it.
 """
 import json
+from string import ascii_letters, digits
 from pathlib import Path
 from unittest.mock import patch
 
@@ -865,9 +866,18 @@ def test_add_cli_does_not_render_oauth_profile_identifier(
         assert "does not belong" in output.err
 
 
+# RFC 5322 atext plus the dot separator, tested one character at a time.
+_CAPTURE_ADDRESSES = [
+    "o'connor@example.test",
+    "billing=tag@example.test",
+    *(f"first{ch}last@example.test" for ch in ascii_letters + digits + ".!#$%&'*+-/=?^_`{|}~"),
+]
+
+
 @pytest.mark.no_oauth_profile_fake
-def test_captured_email_with_apostrophe_survives_list_and_status(
-    temp_home, mock_claude_config, monkeypatch, capsys,
+@pytest.mark.parametrize("email", _CAPTURE_ADDRESSES)
+def test_captured_email_survives_list_and_status(
+    temp_home, mock_claude_config, monkeypatch, capsys, email,
 ):
     import io
     import sys
@@ -875,7 +885,6 @@ def test_captured_email_with_apostrophe_survives_list_and_status(
     from claude_swap import cli, oauth
     from claude_swap.usage_store import UsageEntry
 
-    email = "o'connor@example.test"
     claimed = "8d6ad0c5-5238-4768-8fee-ed54422a591a"
     switcher = _switcher(temp_home, mock_claude_config, email)
     switcher._get_claude_config_path().write_text(json.dumps({
@@ -894,6 +903,8 @@ def test_captured_email_with_apostrophe_survives_list_and_status(
     cli.main()
     capsys.readouterr()
     assert switcher._get_sequence_data()["accounts"]["7"]["email"] == email
+    assert switcher._read_account_credentials("7", email)
+    assert json.loads(switcher._read_account_config("7", email))["oauthAccount"]["emailAddress"] == email
 
     monkeypatch.setattr(sys, "argv", ["cswap", "list", "--json"])
     cli.main()
@@ -902,11 +913,3 @@ def test_captured_email_with_apostrophe_survives_list_and_status(
     cli.main()
     status = json.loads(capsys.readouterr().out)
     assert listed["accounts"][0]["email"] == status["active"]["email"] == email
-
-
-def test_capture_email_grammar_keeps_addresses_safe_for_backup_filenames():
-    from claude_swap.identity_format import valid_email
-
-    assert valid_email("o'connor@example.test")
-    assert not valid_email("first/second@example.test")
-    assert not valid_email("first?second@example.test")

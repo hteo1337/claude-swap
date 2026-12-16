@@ -15,8 +15,9 @@ messages. In `config list --json`, an
 unrecognized spelling is shown as `<unknown key>` unless it matches a registered
 key that was placed in the wrong section. The `suggestion` field still carries a
 recognized key or section when one can be suggested. An invalid stored setting
-has the value `<redacted>` in config output. `config set` validates the setting
-before writing it.
+appears as `<redacted>` in config output, including when `config unset`
+reveals a base value from under a local override. `config set` validates the
+setting before writing it.
 
 ## Usage windows
 

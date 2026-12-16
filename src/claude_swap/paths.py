@@ -25,6 +25,7 @@ References:
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import stat
@@ -35,6 +36,18 @@ from claude_swap.exceptions import MigrationError
 from claude_swap.models import Platform
 
 LEGACY_BACKUP_DIRNAME = ".claude-swap-backup"
+
+
+def account_backup_filename(prefix: str, slot: str, email: str, suffix: str) -> str:
+    """Keep existing names when representable and encode unsupported components."""
+    name = f"{prefix}-{slot}-{email}{suffix}"
+    encoded = name.encode("utf-8", errors="surrogatepass")
+    if len(encoded) <= 255 and "\0" not in name and "/" not in name:
+        if os.name != "nt" or not any(ch in '<>:"\\|?*' or ord(ch) < 32 for ch in name):
+            return name
+    # A separate prefix keeps the encoded form distinct from raw slot filenames.
+    digest = hashlib.sha256(email.encode("utf-8", errors="surrogatepass")).hexdigest()
+    return f"{prefix}-encoded-{slot}-{digest}{suffix}"
 
 
 def get_claude_config_home() -> Path:

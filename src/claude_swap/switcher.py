@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from claude_swap.identity_format import valid_email
+from claude_swap.identity_format import capture_email, valid_email
 from claude_swap.diagnostics import (
     authored_message,
     diagnostic_choice,
@@ -103,6 +103,7 @@ from claude_swap.printer import (
 )
 from claude_swap.usage_rows import build_usage_rows, row_body
 from claude_swap.paths import (
+    account_backup_filename,
     get_backup_root,
     get_credentials_path,
     get_default_claude_config_home,
@@ -119,6 +120,7 @@ from claude_swap.settings import (
     load_ui_settings,
     load_usage_settings,
     parse_model_names,
+    setting_value_for_display,
     settings_stamp,
 )
 if TYPE_CHECKING:
@@ -1257,7 +1259,7 @@ class ClaudeAccountSwitcher:
         """
         self._ensure_no_live_session(account_num, email, "the operation")
         self._delete_account_credentials(account_num, email)
-        config_file = self.configs_dir / f".claude-config-{account_num}-{email}.json"
+        config_file = self._account_config_path(account_num, email)
         if config_file.exists():
             config_file.unlink()
         self._delete_session_profile(account_num, email)
@@ -1276,9 +1278,13 @@ class ClaudeAccountSwitcher:
         if pruned:
             print(dimmed(f"Removed {pruned} directory mapping(s) for this account"))
 
+    def _account_config_path(self, account_num: str, email: str) -> Path:
+        name = account_backup_filename(".claude-config", account_num, email, ".json")
+        return self.configs_dir / name
+
     def _read_account_config(self, account_num: str, email: str) -> str:
         """Read account config from backup."""
-        config_file = self.configs_dir / f".claude-config-{account_num}-{email}.json"
+        config_file = self._account_config_path(account_num, email)
         if config_file.exists():
             return config_file.read_text(encoding="utf-8")
         return ""
@@ -1308,7 +1314,7 @@ class ClaudeAccountSwitcher:
         self, account_num: str, email: str, config: str
     ) -> None:
         """Write account config to backup."""
-        config_file = self.configs_dir / f".claude-config-{account_num}-{email}.json"
+        config_file = self._account_config_path(account_num, email)
         # Atomic: a torn backup config is a broken future restore.
         atomic_write_text(config_file, config)
 
@@ -1703,7 +1709,7 @@ class ClaudeAccountSwitcher:
         every caller either needs the abort (write-or-clear) or already
         wraps and counts the failure (rollback, stray cleanup).
         """
-        config_file = self.configs_dir / f".claude-config-{account_num}-{email}.json"
+        config_file = self._account_config_path(account_num, email)
         config_file.unlink(missing_ok=True)
 
     def _discard_staging(self, staging: dict[str, Path]) -> None:
@@ -4033,7 +4039,7 @@ class ClaudeAccountSwitcher:
             return None
         oauth_account = data.get("oauthAccount", {})
         email = oauth_account.get("emailAddress", "")
-        if not email:
+        if not capture_email(email):
             return None
         return (
             email,
@@ -4823,8 +4829,6 @@ class ClaudeAccountSwitcher:
         if identity is None:
             raise ConfigError(authored_message("No active Claude account found. Please log in first."))
         current_email, current_org_uuid, current_account_uuid = identity
-        if not valid_email(current_email):
-            raise ConfigError(authored_message("The active Claude account has an invalid email address."))
 
         # When no slot specified and account already exists, refresh credentials in place
         if slot is None and self._account_exists(current_email, current_org_uuid):
@@ -8275,8 +8279,9 @@ class ClaudeAccountSwitcher:
             models = ()  # model limits only steer the usage-aware strategies
         if models and not json_output:
             source = "--model" if model_source == "cli" else model_source
+            displayed = setting_value_for_display("autoswitch.model", ", ".join(models))
             print(dimmed(
-                f"Using configured model limits: {', '.join(models)}"
+                f"Using configured model limits: {displayed}"
                 + (f" (from {source})" if source else "")
             ))
 
@@ -10276,7 +10281,7 @@ class ClaudeAccountSwitcher:
 
                     # .enc files (Linux/WSL/Windows always; macOS fallback copies).
                     for num in nums:
-                        cred_file = self.credentials_dir / f".creds-{num}-{email}.enc"
+                        cred_file = self._backup_enc_path(num, email)
                         try:
                             if cred_file.exists():
                                 cred_file.unlink()

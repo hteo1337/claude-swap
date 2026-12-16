@@ -1003,6 +1003,11 @@ def _valid_stored_setting(spec: SettingSpec, value: object) -> bool:
     return type(value) in numeric_types and spec.lo <= value <= spec.hi
 
 
+def setting_value_for_display(key: str, value: object) -> object:
+    """Render a setting value only when it matches the setting's grammar."""
+    return value if _valid_stored_setting(SETTING_SPECS[key], value) else "<redacted>"
+
+
 def effective_settings(
     backup_root: Path, *, for_display: bool = False,
 ) -> list[tuple[SettingSpec, object, bool]]:
@@ -1029,7 +1034,10 @@ def effective_settings(
         section = raw.get(spec.section)
         is_set = isinstance(section, dict) and spec.json_key in section
         value = getattr(loaded[spec.section], spec.field)
-        if for_display and is_set and not _valid_stored_setting(spec, section[spec.json_key]):
+        if (
+            for_display and is_set
+            and setting_value_for_display(spec.dotted, section[spec.json_key]) == "<redacted>"
+        ):
             value = "<redacted>"
         rows.append((spec, value, is_set))
     return rows
