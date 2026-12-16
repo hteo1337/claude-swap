@@ -30,6 +30,7 @@ import json
 import logging
 import math
 import os
+import re
 import stat
 import sys
 from dataclasses import dataclass
@@ -38,6 +39,7 @@ from pathlib import Path
 from claude_swap.diagnostics import (
     authored_message,
     diagnostic_choice,
+    diagnostic_data,
     diagnostic_labels,
     exception_summary,
 )
@@ -377,6 +379,12 @@ def _overlay(base: dict, local: dict) -> dict:
     return out
 
 
+MODEL_NAME_PATTERN = re.compile(
+    r"(?:[a-z][a-z0-9._-]{0,63}|(?:[0-9.]+ )?[A-Za-z][A-Za-z0-9 ._()-]{0,63})",
+    re.ASCII,
+)
+
+
 def parse_model_names(value: str | None) -> tuple[str, ...]:
     """Split a comma-separated model list, trimmed and case-insensitively
     deduped (first spelling wins). Shared by the auto engine and the manual
@@ -389,6 +397,16 @@ def parse_model_names(value: str | None) -> tuple[str, ...]:
         if name and name.lower() not in seen:
             seen[name.lower()] = name
     return tuple(seen.values())
+
+
+def _valid_model_list(value: object) -> bool:
+    if not isinstance(value, str) or not value.isprintable():
+        return False
+    names = [name for part in value.split(",") if (name := part.strip())]
+    return bool(names) and all(
+        diagnostic_data(name, MODEL_NAME_PATTERN, limit=64) != "<redacted>"
+        for name in names
+    )
 
 
 def _clamped(settings: AutoSwitchSettings) -> AutoSwitchSettings:
@@ -863,6 +881,11 @@ def parse_setting_value(spec: SettingSpec, raw_value: str):
                     diagnostic_choice(spec.dotted, *SETTING_SPECS),
                 )
             )
+        if not _valid_model_list(value):
+            raise ConfigError(authored_message(
+                "{} expects a model name or comma-separated model names",
+                diagnostic_choice(spec.dotted, *SETTING_SPECS),
+            ))
         return value
     try:
         value = int(raw_value) if spec.kind == "int" else float(raw_value)
@@ -964,13 +987,33 @@ def unset_setting(backup_root: Path, dotted_key: str) -> bool:
     return True
 
 
-def effective_settings(backup_root: Path) -> list[tuple[SettingSpec, object, bool]]:
+def _valid_stored_setting(spec: SettingSpec, value: object) -> bool:
+    """Check a stored value against its setting's type, choices and bounds."""
+    if value is None:
+        return spec.default is None
+    if spec.kind == "string":
+        return _valid_model_list(value)
+    if spec.kind == "choice":
+        return isinstance(value, str) and value in spec.choices
+    if spec.kind == "bool":
+        if spec.section == "autoswitch" and isinstance(value, str):
+            return value.strip().lower() in _BOOL_WORDS
+        return type(value) is bool
+    numeric_types = (int,) if spec.kind == "int" else (int, float)
+    return type(value) in numeric_types and spec.lo <= value <= spec.hi
+
+
+def effective_settings(
+    backup_root: Path, *, for_display: bool = False,
+) -> list[tuple[SettingSpec, object, bool]]:
     """(spec, effective value, explicitly set?) per key, in registry order.
 
     "Set" means the key is present in the merged settings.json plus
     settings.local.json — an explicit value equal to the default still counts
     — so `cswap config`'s "(default)" marker reflects the files, not value
-    equality.
+    equality. When rendering the config, represent an invalid stored value
+    with a placeholder even if the corresponding loader falls back to a
+    usable default.
     """
     raw = _read_raw(settings_path(backup_root))
     loaded = {
@@ -985,7 +1028,10 @@ def effective_settings(backup_root: Path) -> list[tuple[SettingSpec, object, boo
     for spec in SETTING_SPECS.values():
         section = raw.get(spec.section)
         is_set = isinstance(section, dict) and spec.json_key in section
-        rows.append((spec, getattr(loaded[spec.section], spec.field), is_set))
+        value = getattr(loaded[spec.section], spec.field)
+        if for_display and is_set and not _valid_stored_setting(spec, section[spec.json_key]):
+            value = "<redacted>"
+        rows.append((spec, value, is_set))
     return rows
 
 

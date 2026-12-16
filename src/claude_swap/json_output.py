@@ -21,6 +21,7 @@ from claude_swap.diagnostics import (
 from claude_swap.identity_format import slot_text, valid_email, valid_organization_uuid
 from claude_swap.models import AccountPolicy
 from claude_swap.poll_policy import parse_reset_ts
+from claude_swap.settings import MODEL_NAME_PATTERN
 
 # Bump only on a breaking change to any payload shape. Scripts key off this.
 SCHEMA_VERSION = 1
@@ -52,10 +53,6 @@ USAGE_RELOGIN_REQUIRED = "re-login needed"
 USAGE_FOREIGN_CREDENTIAL = "foreign credential"
 
 
-_MODEL_NAME = re.compile(
-    r"(?:[a-z][a-z0-9._-]{0,63}|(?:[0-9.]+ )?[A-Za-z][A-Za-z0-9 ._()-]{0,63})",
-    re.ASCII,
-)
 _ENUM_TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}", re.ASCII)
 _DIAGNOSTIC_FIELDS = frozenset({
     "detail", "message", "warnings", "duplicateAccountWarnings", "lockstepUsageWarnings",
@@ -80,7 +77,7 @@ def public_switch_reason(value: object) -> str:
 
 
 def public_model_name(value: object) -> str:
-    return diagnostic_choice(value, "5h", "7d", "$") or diagnostic_data(value, _MODEL_NAME, limit=64)
+    return diagnostic_choice(value, "5h", "7d", "$") or diagnostic_data(value, MODEL_NAME_PATTERN, limit=64)
 
 
 def public_timestamp(value: object) -> str:

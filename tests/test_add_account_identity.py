@@ -863,3 +863,42 @@ def test_add_cli_does_not_render_oauth_profile_identifier(
     assert marker not in output.err
     if not match:
         assert "does not belong" in output.err
+
+
+@pytest.mark.no_oauth_profile_fake
+def test_captured_email_with_apostrophe_survives_list_and_status(
+    temp_home, mock_claude_config, monkeypatch, capsys,
+):
+    import io
+    import sys
+
+    from claude_swap import cli, oauth
+    from claude_swap.usage_store import UsageEntry
+
+    email = "o'connor@example.test"
+    claimed = "8d6ad0c5-5238-4768-8fee-ed54422a591a"
+    switcher = _switcher(temp_home, mock_claude_config, email)
+    switcher._get_claude_config_path().write_text(json.dumps({
+        "oauthAccount": {"emailAddress": email, "accountUuid": claimed},
+    }))
+    profile = {"account": {"uuid": claimed, "email": email}}
+    monkeypatch.setattr(oauth, "open_no_redirect", lambda *a, **k: io.BytesIO(json.dumps(profile).encode()))
+    monkeypatch.setattr(switcher, "_read_capture_credentials", lambda: CREDS)
+    monkeypatch.setattr(switcher, "_collect_usage_entries", lambda accounts, **kw: {
+        str(account[0]): UsageEntry() for account in accounts
+    })
+    monkeypatch.setattr(switcher, "_plans_for_pass", lambda *_args: {})
+    monkeypatch.setattr(cli, "ClaudeAccountSwitcher", lambda **kwargs: switcher)
+
+    monkeypatch.setattr(sys, "argv", ["cswap", "add", "--slot", "7"])
+    cli.main()
+    capsys.readouterr()
+    assert switcher._get_sequence_data()["accounts"]["7"]["email"] == email
+
+    monkeypatch.setattr(sys, "argv", ["cswap", "list", "--json"])
+    cli.main()
+    listed = json.loads(capsys.readouterr().out)
+    monkeypatch.setattr(sys, "argv", ["cswap", "status", "--json"])
+    cli.main()
+    status = json.loads(capsys.readouterr().out)
+    assert listed["accounts"][0]["email"] == status["active"]["email"] == email

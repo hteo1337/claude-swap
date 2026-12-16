@@ -4823,6 +4823,8 @@ class ClaudeAccountSwitcher:
         if identity is None:
             raise ConfigError(authored_message("No active Claude account found. Please log in first."))
         current_email, current_org_uuid, current_account_uuid = identity
+        if not valid_email(current_email):
+            raise ConfigError(authored_message("The active Claude account has an invalid email address."))
 
         # When no slot specified and account already exists, refresh credentials in place
         if slot is None and self._account_exists(current_email, current_org_uuid):

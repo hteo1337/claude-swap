@@ -629,3 +629,50 @@ def test_json_config_list_omits_a_rejected_unknown_key(temp_home, capsys):
     assert code == 0
     assert marker not in out + err
     assert json.loads(out)["unrecognized"] == [{"key": "<unknown key>", "suggestion": None}]
+
+
+def test_config_set_rejects_bad_model_value_without_echoing_it(temp_home, capsys):
+    marker = "sk-ant-oat01-synthetic-model-setting-marker"
+    code, out, err = _run(["set", "autoswitch.model", marker], capsys)
+    assert code == 1
+    assert marker not in out + err
+    assert "model name" in err
+    assert not _settings_file(capsys).exists()
+
+
+@pytest.mark.parametrize("overlay", [False, True], ids=["base", "override"])
+def test_config_display_redacts_hand_stored_bad_model(temp_home, capsys, overlay):
+    marker = "sk-ant-oat01-synthetic-stored-model-marker"
+    path = _settings_file(capsys)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"autoswitch": {"model": "Fable"}}))
+    if overlay:
+        path = path.with_name("settings.local.json")
+    path.write_text(json.dumps({"autoswitch": {"model": marker}}))
+
+    code, out, err = _run(["list", "--json"], capsys)
+    assert code == 0
+    assert marker not in out + err
+    row, = [item for item in json.loads(out)["settings"] if item["key"] == "autoswitch.model"]
+    assert row == {"key": "autoswitch.model", "value": "<redacted>", "isSet": True}
+    code, out, err = _run(["get", "autoswitch.model"], capsys)
+    assert code == 0
+    assert marker not in out + err
+    assert out.strip() == "<redacted>"
+    code, out, err = _run(["get", "autoswitch.model", "--json"], capsys)
+    assert code == 0
+    assert marker not in out + err
+    assert json.loads(out)["value"] == "<redacted>"
+    assert json.loads(path.read_text())["autoswitch"]["model"] == marker
+
+
+def test_config_model_setting_keeps_normal_names(temp_home, capsys):
+    value = "Fable, Claude Opus 4.7"
+    code, _, _ = _run(["set", "autoswitch.model", value], capsys)
+    assert code == 0
+    code, out, _ = _run(["list", "--json"], capsys)
+    assert code == 0
+    row, = [item for item in json.loads(out)["settings"] if item["key"] == "autoswitch.model"]
+    assert row["value"] == value
+    code, out, _ = _run(["get", "autoswitch.model"], capsys)
+    assert code == 0 and out.strip() == value
