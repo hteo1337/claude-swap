@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from claude_swap.identity_format import valid_email
 from claude_swap.diagnostics import (
     authored_message,
     diagnostic_choice,
@@ -735,8 +736,7 @@ class ClaudeAccountSwitcher:
 
     def _validate_email(self, email: str) -> bool:
         """Validate email format."""
-        pattern = r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$"
-        return bool(re.match(pattern, email))
+        return valid_email(email)
 
     def _setup_directories(self) -> None:
         """Create backup directories with proper permissions."""

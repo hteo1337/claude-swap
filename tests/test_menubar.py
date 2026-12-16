@@ -1047,3 +1047,15 @@ def test_usage_log_does_not_render_unrecognized_reset_clock():
     marker = "sk-ant-oat01-synthetic-clock-marker"
     usage = {"seven_day": {"pct": 12.0, "clock": marker}}
     assert menubar.format_usage_log("a@x.com", usage) == "usage a***@x***: 7d 12%"
+
+
+def test_switch_history_rejects_malformed_timestamps_and_non_switch_records():
+    lines = [
+        "sk-ant-badstamp! - INFO - Switched from account 2 to 3",
+        "2026-02-31 00:57:50,178 - INFO - Switched from account 2 to 4",
+        "2026-06-27 00:57:50,178 - WARNING - Switched from account 2 to 5",
+        "2026-06-27 00:57:50,178 - INFO - text Switched from account 2 to 6",
+        "2026-06-27 00:57:50,178 - INFO - Switched from account 2 to 7 extra",
+        "2026-06-27 00:57:50,178 - INFO - Switched from account 2 to 1000000000",
+    ]
+    assert menubar.parse_switch_history("\n".join(lines)) == ["2 → 1000000000   2026-06-27 00:57"]

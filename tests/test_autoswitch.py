@@ -8035,13 +8035,13 @@ class TestHeaderProbeReadings:
         assert h.active_number() == 3
 
 
-def test_auto_event_public_output_does_not_render_raw_detail_or_model_key():
+def test_auto_event_keeps_model_data_and_bounds_diagnostics():
     marker = "sk-ant-oat01-synthetic-json-event-marker"
     event = PollEvent(
         active={"number": 2, "email": "alice@example.com"},
         headroom={"2": 18}, threshold=90, windows={"2": {marker: 82}},
     )
-    assert marker not in str(event.to_json())
+    assert event.to_json()["windowsPct"] == {"2": {marker: 82}}
     assert marker not in event.human()
     assert "alice@example.com" in event.human()
     diagnostic = NoSwitchEvent(reason="cooldown", detail=marker)

@@ -37,6 +37,7 @@ from claude_swap.diagnostics import (
 from claude_swap import launch_agent, oauth, pace
 from claude_swap.exceptions import ClaudeSwitchError, CredentialReadError
 from claude_swap.fsutil import atomic_write_text
+from claude_swap.identity_format import SLOT_PATTERN
 from claude_swap.json_output import public_model_name
 from claude_swap.printer import warning
 from claude_swap.switcher import SENTINEL_NOTES, USAGE_RELOGIN_REQUIRED, sentinel_note
@@ -554,7 +555,10 @@ def _usage_log_key(usage: dict | str | None) -> tuple[float | None, float | None
     return (_window_pct(usage, "five_hour"), _window_pct(usage, "seven_day"))
 
 
-_SWITCH_LOG_RE = re.compile(r"Switched from account (\d+) to (\d+)")
+_SWITCH_LOG_RE = re.compile(
+    r"(?P<stamp>[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2},[0-9]{3})"
+    rf" - INFO - Switched from account (?P<old>{SLOT_PATTERN}) to (?P<new>{SLOT_PATTERN})"
+)
 
 
 def should_surface_engine_error(event, surfaced: dict, now: float) -> bool:
@@ -588,11 +592,14 @@ def parse_switch_history(log_text: str, limit: int = SWITCH_HISTORY_LIMIT) -> li
     """
     out: list[str] = []
     for line in log_text.splitlines():
-        m = _SWITCH_LOG_RE.search(line)
-        if not m:
+        match = _SWITCH_LOG_RE.fullmatch(line)
+        if match is None:
             continue
-        stamp = line.split(" - ", 1)[0].strip()[:16]  # "YYYY-MM-DD HH:MM"
-        out.append(f"{m.group(1)} → {m.group(2)}   {stamp}")
+        try:
+            stamp = datetime.strptime(match["stamp"], "%Y-%m-%d %H:%M:%S,%f")
+        except ValueError:
+            continue
+        out.append(f"{match['old']} → {match['new']}   {stamp:%Y-%m-%d %H:%M}")
     return out[-limit:][::-1]
 
 

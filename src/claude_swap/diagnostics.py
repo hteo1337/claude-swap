@@ -10,6 +10,7 @@ from typing import LiteralString
 from urllib.error import HTTPError
 
 from claude_swap import exceptions
+from claude_swap.identity_format import slot_text
 
 
 class _DiagnosticText(str):
@@ -36,19 +37,20 @@ _PUBLIC_ERROR_TYPES = frozenset({
     exceptions.WorkerDiagnosticError,
 })
 _UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.ASCII)
-_SLOT = re.compile(r"[1-9][0-9]{0,8}", re.ASCII)
 _EMAIL_ID = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+", re.ASCII)
 
 
 def diagnostic_id(value: object, *, email: bool = False) -> _DiagnosticText:
     """Render a canonical UUID, slot number or masked email address."""
-    if type(value) is int and 0 < value <= 999_999_999 and not email:
-        return _DiagnosticText(str(value))
+    if not email:
+        slot = slot_text(value)
+        if slot is not None:
+            return _DiagnosticText(slot)
     if type(value) is str and len(value) <= 128:
         if email and _EMAIL_ID.fullmatch(value):
             local, domain = value.split("@")
             return _DiagnosticText(f"{local[0]}***@{domain[0]}***")
-        if not email and (_UUID.fullmatch(value) or _SLOT.fullmatch(value)):
+        if not email and _UUID.fullmatch(value):
             return _DiagnosticText(value)
     return _DiagnosticText("<invalid id>")
 

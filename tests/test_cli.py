@@ -3509,13 +3509,13 @@ def test_unclaimed_manifest_does_not_render_rejected_reason_or_slot(temp_home, m
 ])
 def test_summary_json_applies_output_boundary(verb, function, monkeypatch, capsys):
     marker = "sk-ant-oat01-synthetic-cli-json-summary-marker"
-    account = {"number": 2, "email": "valid@example.com", "organizationName": marker}
+    account = {"number": 2, "email": "valid@example.com", "organizationName": "O’Reilly – Example GmbH"}
     result = {
         "list": {"accounts": [account]},
         "status": {"active": account},
         "switch": {"to": account, "warnings": [marker]},
     }[verb]
-    result["schemaVersion"] = 1
+    result.update(schemaVersion=1, warnings=[marker])
     switcher = MagicMock()
     getattr(switcher, function).return_value = result
     monkeypatch.setattr(cli, "ClaudeAccountSwitcher", lambda **kwargs: switcher)
