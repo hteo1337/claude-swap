@@ -2549,6 +2549,14 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
             print(f"\n{dimmed('Upgrade cancelled')}")
             sys.exit(130)
 
+    # Initialization may move a legacy root. Require an opt-in before that
+    # move and recheck it before sending the passive request.
+    allow_update_hint = False
+    if not args.purge and not args.json:
+        from claude_swap.update_check import _updates_allowed
+
+        allow_update_hint = _updates_allowed()
+
     # Initialize switcher and dispatch under a single error handler so
     # init-time failures (e.g. MigrationError on a backup-dir collision)
     # are presented like every other ClaudeSwitchError: clean stderr line,
@@ -2695,11 +2703,7 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
     if args.json and payload is not None:
         print(json.dumps(payload, indent=2))
 
-    # Passive update notification (never fails). Skipped after --purge so we
-    # don't immediately recreate <backup_root>/cache/update_check.json inside
-    # the directory we just deleted. Skipped after --upgrade as a safety guard
-    # in case the dispatch is later refactored to fall through.
-    if not args.purge and not args.upgrade and not args.json:
+    if allow_update_hint:
         from claude_swap.update_check import check_for_update
 
         msg = check_for_update(__version__)

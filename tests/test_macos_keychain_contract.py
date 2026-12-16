@@ -1431,38 +1431,48 @@ def test_oversized_backup_keeps_keychain_usable_and_retains_previous_generation(
     assert not prev.exists()
 
 
-def test_oversized_active_oauth_write_keeps_keychain_usable(
-    macos_switcher, keychain_stdin_writer,
+@pytest.mark.parametrize("kind", ["oauth", "api-key"])
+def test_oversized_active_write_uses_private_file_without_secret_in_argv(
+    macos_switcher, keychain_stdin_writer, kind,
 ):
-    from claude_swap.credentials import CLAUDE_CODE_KEYCHAIN_SERVICE
+    import stat
+
+    from claude_swap.credentials import (
+        CLAUDE_CODE_KEYCHAIN_SERVICE,
+        CLAUDE_CODE_MANAGED_KEYCHAIN_SERVICE,
+    )
+    from claude_swap.paths import get_credentials_path, get_global_config_path
 
     account = macos_keychain.keychain_account_name()
     s = macos_switcher
-    s._store._write_oauth_credentials("original")
-    s._store._write_oauth_credentials("x" * 3072)
-    assert keychain_stdin_writer.get_password(CLAUDE_CODE_KEYCHAIN_SERVICE, account) is None
-    assert s._read_active_credentials().value == "x" * 3072
-    assert s._store._use_keychain()
+    if kind == "oauth":
+        write = s._store._write_oauth_credentials
+        path = get_credentials_path()
+        service = CLAUDE_CODE_KEYCHAIN_SERVICE
+        prefix = ""
+    else:
+        write = s._store._write_managed_credentials
+        path = get_global_config_path()
+        service = CLAUDE_CODE_MANAGED_KEYCHAIN_SERVICE
+        prefix = "sk-ant-fake-"
+    oversized = prefix + "x" * (5 * 1024 - len(prefix))
 
-    s._store._write_oauth_credentials("next")
-    assert keychain_stdin_writer.get_password(CLAUDE_CODE_KEYCHAIN_SERVICE, account) == "next"
+    with patch.object(macos_keychain.spawn, "run", wraps=macos_keychain.spawn.run) as spawn:
+        write(prefix + "original")
+        assert spawn.call_count == 1
+        write(oversized)
+        assert spawn.call_count == 1
+        assert keychain_stdin_writer.get_password(service, account) is None
+        assert s._read_active_credentials().value == oversized
+        assert s._store._use_keychain()
+        assert s._store._keychain_disabled_until == 0
+        if os.name == "posix":
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
+        write(prefix + "next")
+        assert keychain_stdin_writer.get_password(service, account) == prefix + "next"
 
-def test_oversized_active_api_key_write_keeps_keychain_usable(
-    macos_switcher, keychain_stdin_writer,
-):
-    from claude_swap.credentials import CLAUDE_CODE_MANAGED_KEYCHAIN_SERVICE
-
-    account = macos_keychain.keychain_account_name()
-    s = macos_switcher
-    oversized = "sk-ant-fake-" + "x" * 3072
-    s._store._write_managed_credentials("sk-ant-fake-original")
-    s._store._write_managed_credentials(oversized)
-    assert keychain_stdin_writer.get_password(CLAUDE_CODE_MANAGED_KEYCHAIN_SERVICE, account) is None
-    assert s._read_active_credentials().value == oversized
-    assert s._store._use_keychain()
-
-    s._store._write_managed_credentials("sk-ant-fake-next")
-    assert keychain_stdin_writer.get_password(
-        CLAUDE_CODE_MANAGED_KEYCHAIN_SERVICE, account
-    ) == "sk-ant-fake-next"
+    assert [call.args[0] for call in spawn.call_args_list] == [
+        ["/usr/bin/security", "-i"],
+        ["/usr/bin/security", "-i"],
+    ]

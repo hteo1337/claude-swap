@@ -1205,9 +1205,40 @@ class TestUpdateCheckSetting:
             cli.main()
         return network, run
 
-    def test_checks_by_default(self, tmp_path: Path):
-        network, run = self._run_list(tmp_path / "absent")
+    def test_checks_when_explicitly_enabled(self, tmp_path: Path):
+        set_setting(tmp_path, "updates.check", "true")
+        network, run = self._run_list(tmp_path)
         network.assert_called_once()
+        run.assert_not_called()
+
+    def test_missing_setting_skips_the_check(self, tmp_path: Path):
+        network, run = self._run_list(tmp_path / "absent")
+        network.assert_not_called()
+        run.assert_not_called()
+
+    def test_migrating_legacy_opt_in_does_not_trigger_a_check(self, tmp_path):
+        legacy = tmp_path / "legacy"
+        current = tmp_path / "current"
+        set_setting(legacy, "updates.check", "true")
+
+        with patch("claude_swap.paths.get_backup_root", return_value=current), \
+             patch("claude_swap.paths.get_legacy_backup_root", return_value=legacy), \
+             patch("claude_swap.cli.ClaudeAccountSwitcher") as switcher_cls, \
+             patch.object(sys, "argv", ["cswap", "--list"]), \
+             patch("os.geteuid", return_value=1000, create=True), \
+             patch("claude_swap.update_check.urllib.request.urlopen") as network, \
+             patch("claude_swap.update_check.subprocess.run") as run:
+            switcher = switcher_cls.return_value
+
+            def migrate(**kwargs):
+                legacy.rename(current)
+                return switcher
+
+            switcher_cls.side_effect = migrate
+            cli.main()
+
+        assert current.is_dir()
+        network.assert_not_called()
         run.assert_not_called()
 
     def test_setting_false_skips_the_check(self, tmp_path: Path):

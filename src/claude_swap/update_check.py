@@ -270,16 +270,19 @@ def held_back_release_notice(current_version: str) -> str | None:
 
 
 def _updates_allowed() -> bool:
-    """Honor both roots without migrating credential data during an upgrade.
-
-    On Linux/WSL the legacy directory can still hold the user's settings.
-    Read it first so a move to the current root between reads cannot hide it.
-    """
+    """Require a current opt-in and defer while a separate legacy root exists."""
     legacy = paths.get_legacy_backup_root()
     current = paths.get_backup_root()
-    return load_update_settings(legacy).check and (
-        current == legacy or load_update_settings(current).check
-    )
+    if current != legacy:
+        try:
+            legacy.lstat()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return False
+        else:
+            return False
+    return load_update_settings(current).check
 
 
 def check_for_update(current_version: str) -> str | None:
@@ -492,7 +495,7 @@ def run_self_upgrade(current_version: str | None = None) -> int:
     if not _updates_allowed():
         error(
             "Updates are disabled by updates.check or invalid settings. "
-            "Check your settings before running `cswap upgrade`."
+            "Enable updates.check in the current settings before running `cswap upgrade`."
         )
         return 1
     registry, vcs_info = _install_origin()
