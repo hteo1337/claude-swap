@@ -6,10 +6,8 @@ import re
 # application-level upper bound.
 SLOT_PATTERN = r"[1-9][0-9]*"
 _SLOT = re.compile(SLOT_PATTERN)
-# Address-shaped public data uses RFC 5322 atext and the dot separator.
-_EMAIL_ADDRESS = r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+"
-EMAIL_ADDRESS = re.compile(_EMAIL_ADDRESS, re.ASCII)
-_SELECTOR_EMAIL = re.compile(_EMAIL_ADDRESS + r"\.[A-Za-z]{2,}", re.ASCII)
+# Typed selectors use RFC 5322 atext and the dot separator.
+_SELECTOR_EMAIL = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", re.ASCII)
 _UUID = re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
 
 

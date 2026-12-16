@@ -991,13 +991,19 @@ class TestUsageFromJson:
             usage_from_json(usage)
 
 
-def test_public_json_preserves_data_and_bounds_diagnostics():
+@pytest.mark.parametrize("email", [
+    "a" * 60 + "@" + "b" * 80 + ".example",
+    "sk-live@example.test",
+    "accounts@sk-test.example.test",
+    '"billing alerts"@example.test',
+    "élodie@example.test",
+])
+def test_public_json_preserves_data_and_bounds_diagnostics(email):
     from claude_swap.diagnostics import authored_message
     from claude_swap.json_output import bounded_json
 
     marker = "sk-ant-oat01-synthetic-json-diagnostic"
     slot = "1000000000"
-    email = "a" * 60 + "@" + "b" * 80 + ".example"
     org = "8D6AD0C5-5238-4768-8FEE-ED54422A591A"
     row = {
         "number": int(slot), "email": email, "organizationUuid": org,
@@ -1005,9 +1011,11 @@ def test_public_json_preserves_data_and_bounds_diagnostics():
     }
     out = bounded_json({
         "schemaVersion": 1,
-        "accounts": [row, {"number": 2, "email": marker, "organizationUuid": marker}],
+        "accounts": [row, {"number": 2, "organizationUuid": marker}],
         "active": row,
         "from": row,
+        "to": row,
+        "error": {"message": marker},
         "totals": {slot: {"calls": 2}, "uncertain*": {"calls": 1}, marker: {"calls": 3}},
         "prompts": [{"account": slot, "accounts": {slot: {"calls": 1}}}],
         "warnings": [marker, authored_message("An authored warning")],
@@ -1015,7 +1023,8 @@ def test_public_json_preserves_data_and_bounds_diagnostics():
         "unclaimedCredentials": [marker, "20261216T143736-e3b0c44298fc-826528"],
     })
     assert marker not in json.dumps(out)
-    assert out["accounts"][0] == out["active"] == out["from"] == row
+    assert out["accounts"][0] == out["active"] == out["from"] == out["to"] == row
+    assert out["error"]["message"] == "<redacted>"
     assert out["totals"] == {slot: {"calls": 2}, "uncertain*": {"calls": 1}}
     assert out["prompts"][0] == {"account": slot, "accounts": {slot: {"calls": 1}}}
     assert out["warnings"] == ["<redacted>", "An authored warning"]

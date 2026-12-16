@@ -870,6 +870,8 @@ def test_add_cli_does_not_render_oauth_profile_identifier(
 _CAPTURE_ADDRESSES = [
     "o'connor@example.test",
     "billing=tag@example.test",
+    "sk-live@example.test",
+    "accounts@sk-test.example.test",
     *(f"first{ch}last@example.test" for ch in ascii_letters + digits + ".!#$%&'*+-/=?^_`{|}~"),
 ]
 

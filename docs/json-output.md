@@ -8,10 +8,10 @@
 - On a handled error stdout is `{"schemaVersion":1,"error":{...}}` with a non-zero exit code.
 - `--switch`/`--switch-to` report `{"switched": true|false, "from": …, "to": …, "reason": …}`.
 
-Account references preserve valid email addresses, organization UUIDs in their
-stored spelling, and positive decimal slot numbers. Display data such as billing
-names retains its original spelling. Error and warning prose comes from authored
-messages. In `config list --json`, an
+Account references preserve stored email addresses verbatim, organization UUIDs
+in their stored spelling, and positive decimal slot numbers. Display data such
+as billing names retains its original spelling. Error and warning prose comes
+from authored messages. In `config list --json`, an
 unrecognized spelling is shown as `<unknown key>` unless it matches a registered
 key that was placed in the wrong section. The `suggestion` field still carries a
 recognized key or section when one can be suggested. An invalid stored setting
