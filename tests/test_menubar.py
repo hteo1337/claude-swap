@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from claude_swap.diagnostics import authored_message
 from claude_swap import menubar, oauth
 from claude_swap.autoswitch import ErrorEvent
 from claude_swap.exceptions import ClaudeSwitchError
@@ -317,18 +318,18 @@ def test_format_usage_log_full():
         "seven_day": {"pct": 55.0, "clock": "Jun 29 21:59"},
     }
     assert menubar.format_usage_log("a@x.com", usage) == (
-        "usage a@x.com: 5h 35% (resets 06:59) · 7d 55% (resets Jun 29 21:59)"
+        "usage a***@x***: 5h 35% (resets 06:59) · 7d 55% (resets Jun 29 21:59)"
     )
 
 
 def test_format_usage_log_without_clock():
     usage = {"five_hour": {"pct": 0.0}, "seven_day": {"pct": 12.0}}
-    assert menubar.format_usage_log("a@x.com", usage) == "usage a@x.com: 5h 0% · 7d 12%"
+    assert menubar.format_usage_log("a@x.com", usage) == "usage a***@x***: 5h 0% · 7d 12%"
 
 
 def test_format_usage_log_partial_window():
     usage = {"seven_day": {"pct": 12.0, "clock": "Jul 3"}}
-    assert menubar.format_usage_log("a@x.com", usage) == "usage a@x.com: 7d 12% (resets Jul 3)"
+    assert menubar.format_usage_log("a@x.com", usage) == "usage a***@x***: 7d 12% (resets Jul 3)"
 
 
 def test_format_usage_log_none_when_no_numeric_window():
@@ -805,27 +806,27 @@ class TestFrameworkBuildWarning:
 
 
 def test_engine_error_is_surfaced_the_first_time():
-    ev = ErrorEvent(message="Current account credential is empty")
+    ev = ErrorEvent(message=authored_message("Current account credential is empty"))
     assert should_surface_engine_error(ev, {}, now=1000.0) is True
 
 
 def test_engine_error_repeating_every_tick_is_not_a_notification_storm():
-    ev = ErrorEvent(message="Current account credential is empty")
+    ev = ErrorEvent(message=authored_message("Current account credential is empty"))
     seen: dict = {}
     assert should_surface_engine_error(ev, seen, now=1000.0) is True
     assert should_surface_engine_error(ev, seen, now=1060.0) is False
 
 
 def test_engine_error_resurfaces_after_the_quiet_period():
-    ev = ErrorEvent(message="Current account credential is empty")
+    ev = ErrorEvent(message=authored_message("Current account credential is empty"))
     seen: dict = {}
     should_surface_engine_error(ev, seen, now=1000.0)
     assert should_surface_engine_error(ev, seen, now=1000.0 + ENGINE_ERROR_REPEAT_S) is True
 
 
 def test_two_alternating_engine_errors_are_each_limited():
-    a = ErrorEvent(message="Current account credential is empty")
-    b = ErrorEvent(message="Claude config file not found")
+    a = ErrorEvent(message=authored_message("Current account credential is empty"))
+    b = ErrorEvent(message=authored_message("Claude config file not found"))
     seen: dict = {}
     surfaced = [
         should_surface_engine_error(ev, seen, now=1000.0 + 60 * i)
@@ -836,8 +837,8 @@ def test_two_alternating_engine_errors_are_each_limited():
 
 def test_engine_errors_differing_only_in_numbers_are_one_error():
     seen: dict = {}
-    first = ErrorEvent(message="LockError: lock held by pid 4242 for 31s")
-    later = ErrorEvent(message="LockError: lock held by pid 4243 for 92s")
+    first = ErrorEvent(message=authored_message("LockError: lock held by pid 4242 for 31s"))
+    later = ErrorEvent(message=authored_message("LockError: lock held by pid 4243 for 92s"))
     assert should_surface_engine_error(first, seen, now=1000.0) is True
     assert should_surface_engine_error(later, seen, now=1060.0) is False
 
@@ -846,9 +847,9 @@ def test_engine_error_table_is_pruned():
     seen: dict = {}
     for i in range(50):
         should_surface_engine_error(
-            ErrorEvent(message=f"error kind {chr(65 + i % 26)}{i}"), seen, now=0.0
+            ErrorEvent(message=authored_message("error kind {}", i)), seen, now=0.0
         )
-    should_surface_engine_error(ErrorEvent(message="x"), seen, now=ENGINE_ERROR_REPEAT_S)
+    should_surface_engine_error(ErrorEvent(message=authored_message("x")), seen, now=ENGINE_ERROR_REPEAT_S)
     assert list(seen) == ["x"]
 
 
@@ -1030,7 +1031,7 @@ def test_engine_exit_applies_only_to_the_hosted_engine():
 
 def test_engine_stopped_event_names_the_error_or_the_plain_end():
     engine = object()
-    assert menubar.EngineStoppedEvent(engine, "RuntimeError: boom").human() == "RuntimeError: boom"
+    assert menubar.EngineStoppedEvent(engine, authored_message("RuntimeError")).human() == "RuntimeError"
     assert menubar.EngineStoppedEvent(engine).human() == "the engine loop ended on its own"
     assert menubar.EngineStoppedEvent.kind == "engine-stopped"
 
@@ -1040,3 +1041,21 @@ def test_format_title_attention_prefix():
     assert menubar.format_title(None, None, settings, attention=True) == "⚠ ⇄"
     assert menubar.format_title("loc@papaya.asia", _USAGE, settings, attention=True).startswith("⚠ ⇄ ")
     assert not menubar.format_title("loc@papaya.asia", _USAGE, settings).startswith("⚠")
+
+
+def test_usage_log_does_not_render_unrecognized_reset_clock():
+    marker = "sk-ant-oat01-synthetic-clock-marker"
+    usage = {"seven_day": {"pct": 12.0, "clock": marker}}
+    assert menubar.format_usage_log("a@x.com", usage) == "usage a***@x***: 7d 12%"
+
+
+def test_switch_history_rejects_malformed_timestamps_and_non_switch_records():
+    lines = [
+        "sk-ant-badstamp! - INFO - Switched from account 2 to 3",
+        "2026-02-31 00:57:50,178 - INFO - Switched from account 2 to 4",
+        "2026-06-27 00:57:50,178 - WARNING - Switched from account 2 to 5",
+        "2026-06-27 00:57:50,178 - INFO - text Switched from account 2 to 6",
+        "2026-06-27 00:57:50,178 - INFO - Switched from account 2 to 7 extra",
+        "2026-06-27 00:57:50,178 - INFO - Switched from account 2 to 1000000000",
+    ]
+    assert menubar.parse_switch_history("\n".join(lines)) == ["2 → 1000000000   2026-06-27 00:57"]

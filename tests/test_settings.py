@@ -247,15 +247,33 @@ class TestRunSettings:
 
 
 class TestUpdateSettings:
-    def test_missing_file_checks(self, tmp_path: Path):
-        assert load_update_settings(tmp_path) == UpdateSettings(check=True)
+    def test_missing_root_disables_updates(self, tmp_path: Path):
+        assert load_update_settings(tmp_path / "absent") == UpdateSettings(check=False)
+
+    def test_existing_root_needs_an_explicit_opt_in(self, tmp_path: Path):
+        assert load_update_settings(tmp_path) == UpdateSettings(check=False)
+        (tmp_path / "settings.local.json").write_text("{}", encoding="utf-8")
+        assert load_update_settings(tmp_path) == UpdateSettings(check=False)
 
     def test_reads_false(self, tmp_path: Path):
         settings_path(tmp_path).write_text(json.dumps({"updates": {"check": False}}))
         assert load_update_settings(tmp_path).check is False
 
-    def test_non_boolean_falls_back_to_default(self, tmp_path: Path):
+    def test_non_boolean_disables_updates(self, tmp_path: Path):
         settings_path(tmp_path).write_text(json.dumps({"updates": {"check": "false"}}))
+        assert load_update_settings(tmp_path).check is False
+
+    @pytest.mark.parametrize("document", [
+        '{"updates": {"check": false, "check": true}}',
+        '{"updates": {"check": false}, "updates": {"check": true}}',
+    ])
+    def test_duplicate_update_keys_are_not_an_opt_in(self, tmp_path, document):
+        settings_path(tmp_path).write_text(document, encoding="utf-8")
+        assert load_update_settings(tmp_path).check is False
+
+    def test_local_settings_override_a_valid_base(self, tmp_path: Path):
+        settings_path(tmp_path).write_text('{"updates": {"check": false}}')
+        (tmp_path / "settings.local.json").write_text('{"updates": {"check": true}}')
         assert load_update_settings(tmp_path).check is True
 
     def test_set_and_unset_updates_check(self, tmp_path: Path):
@@ -265,6 +283,7 @@ class TestUpdateSettings:
         assert load_update_settings(tmp_path).check is False
         assert unset_setting(tmp_path, "updates.check") is True
         assert "updates" not in json.loads(settings_path(tmp_path).read_text())
+        assert load_update_settings(tmp_path).check is False
 
 
 class TestUsageSettings:
@@ -535,17 +554,17 @@ class TestUnrecognizedKeys:
         (item,) = unrecognized_keys(tmp_path)
         assert item == UnrecognizedKey("autoswitch.threshold", "autoswitch.threshold")
         assert item.describe() == (
-            "'autoswitch.threshold' is not a key this version reads, so it has "
-            "no effect; it belongs inside 'autoswitch' as 'threshold'"
+            "'autoswitch.threshold' has no effect here; move it inside 'autoswitch' as 'threshold'"
         )
         assert load_settings(tmp_path) == AutoSwitchSettings()
 
-    def test_key_is_quoted_so_stray_whitespace_shows(self, tmp_path: Path):
+    def test_unknown_key_with_whitespace_is_omitted(self, tmp_path: Path):
         settings_path(tmp_path).write_text(
             json.dumps({"autoswitch": {"threshold ": 80, "a\nb": 1}})
         )
         spaced, broken = (item.describe() for item in unrecognized_keys(tmp_path))
-        assert spaced.startswith("'autoswitch.threshold ' is not a key")
+        assert spaced.startswith("An unknown key has no effect")
+        assert "threshold '" not in spaced
         assert spaced.endswith("did you mean autoswitch.threshold?")
         assert "\n" not in broken
 
@@ -568,17 +587,15 @@ class TestUnrecognizedKeys:
         settings_path(tmp_path).write_text(json.dumps({"autoswitch": "best"}))
         assert unrecognized_keys(tmp_path) == []
 
-    def test_log_names_each_ignored_key(self, tmp_path: Path, caplog):
+    def test_log_warns_without_showing_unrecognized_keys(self, tmp_path: Path, caplog):
         settings_path(tmp_path).write_text(json.dumps({
-            "autoswitch": {"hysteresisPCT": 5, "futureKnob": True},
+            "autoswitch": {"hysteresisPCT": 5, "sk-ant-oat01-synthetic-settings-marker": True},
         }))
         with caplog.at_level(logging.WARNING, logger="claude-swap"):
             log_unrecognized_keys(tmp_path)
         assert _settings_warnings(caplog) == [
-            "settings.json: 'autoswitch.hysteresisPCT' is not a key this version "
-            "reads, so it has no effect; did you mean autoswitch.hysteresisPct?",
-            "settings.json: 'autoswitch.futureKnob' is not a key this version "
-            "reads, so it has no effect",
+            "settings.json: An unknown key has no effect; did you mean autoswitch.hysteresisPct?",
+            "settings.json: An unknown key has no effect",
         ]
 
     def test_loading_does_not_log_ignored_keys(self, tmp_path: Path, caplog):

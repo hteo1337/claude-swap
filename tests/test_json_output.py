@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
+from claude_swap.diagnostics import authored_message
 from claude_swap import oauth
 from claude_swap.exceptions import ConfigError, SwitchError
 from claude_swap.json_output import (
@@ -158,11 +159,24 @@ class TestJsonHelpers:
         assert usage_fields(None) == ("unavailable", None)
 
     def test_error_envelope_shape(self):
-        env = error_envelope(SwitchError("boom"))
+        env = error_envelope(SwitchError(authored_message("boom")))
         assert env == {
             "schemaVersion": SCHEMA_VERSION,
             "error": {"type": "SwitchError", "message": "boom"},
         }
+
+    def test_error_envelope_summarizes_unexpected_and_chained_failures(self):
+        marker = "synthetic-failure-detail"
+        original = OSError(marker)
+        assert error_envelope(original)["error"] == {
+            "type": "OSError", "message": "OSError",
+        }
+        try:
+            raise SwitchError(marker) from original
+        except SwitchError as wrapped:
+            assert error_envelope(wrapped)["error"] == {
+                "type": "SwitchError", "message": "SwitchError",
+            }
 
     def test_account_row_includes_alias_when_set(self):
         from claude_swap.json_output import account_row
@@ -975,3 +989,44 @@ class TestUsageFromJson:
 
         with pytest.raises(ValueError):
             usage_from_json(usage)
+
+
+@pytest.mark.parametrize("email", [
+    "a" * 60 + "@" + "b" * 80 + ".example",
+    "sk-live@example.test",
+    "accounts@sk-test.example.test",
+    '"billing alerts"@example.test',
+    "élodie@example.test",
+])
+def test_public_json_preserves_data_and_bounds_diagnostics(email):
+    from claude_swap.diagnostics import authored_message
+    from claude_swap.json_output import bounded_json
+
+    marker = "sk-ant-oat01-synthetic-json-diagnostic"
+    slot = "1000000000"
+    org = "8D6AD0C5-5238-4768-8FEE-ED54422A591A"
+    row = {
+        "number": int(slot), "email": email, "organizationUuid": org,
+        "organizationName": "O’Reilly – Example GmbH",
+    }
+    out = bounded_json({
+        "schemaVersion": 1,
+        "accounts": [row, {"number": 2, "organizationUuid": marker}],
+        "active": row,
+        "from": row,
+        "to": row,
+        "error": {"message": marker},
+        "totals": {slot: {"calls": 2}, "uncertain*": {"calls": 1}, marker: {"calls": 3}},
+        "prompts": [{"account": slot, "accounts": {slot: {"calls": 1}}}],
+        "warnings": [marker, authored_message("An authored warning")],
+        "fetchErrors": {slot: marker},
+        "unclaimedCredentials": [marker, "20261216T143736-e3b0c44298fc-826528"],
+    })
+    assert marker not in json.dumps(out)
+    assert out["accounts"][0] == out["active"] == out["from"] == out["to"] == row
+    assert out["error"]["message"] == "<redacted>"
+    assert out["totals"] == {slot: {"calls": 2}, "uncertain*": {"calls": 1}}
+    assert out["prompts"][0] == {"account": slot, "accounts": {slot: {"calls": 1}}}
+    assert out["warnings"] == ["<redacted>", "An authored warning"]
+    assert out["fetchErrors"] == {slot: "unknown error"}
+    assert out["unclaimedCredentials"] == ["<invalid id>", "20261216T143736-e3b0c44298fc-826528"]

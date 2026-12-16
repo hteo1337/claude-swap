@@ -2,13 +2,77 @@
 
 import logging
 import os
+import stat
+from contextlib import contextmanager
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+from claude_swap.diagnostics import diagnostic_argument, literal_diagnostic_template
 
-def _open_owner_only(path: str, flags: int) -> int:
-    """``open()`` opener that creates the file readable by its owner alone."""
-    return os.open(path, flags, 0o600)
+
+_LOG_NAME = "claude-swap.log"
+
+
+def _is_reparse_point(info: os.stat_result) -> bool:
+    return bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+@contextmanager
+def _private_directory(path: Path):
+    # Check the directory itself even on Windows, where O_NOFOLLOW and
+    # POSIX directory modes are unavailable.
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or _is_reparse_point(info):
+        raise OSError(f"Refusing non-directory log path: {path}")
+    if os.name == "nt":
+        yield None
+        return
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fchmod(fd, 0o700)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _open_private_log(path: Path, flags: int, directory_fd: int | None) -> int:
+    name = path if directory_fd is None else path.name
+    try:
+        existing = os.lstat(name, dir_fd=directory_fd)
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISREG(existing.st_mode) or _is_reparse_point(existing):
+            raise OSError(f"Refusing non-regular log file: {path}")
+
+    fd = os.open(
+        name, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
+        0o600, dir_fd=directory_fd,
+    )
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"Refusing non-regular log file: {path}")
+        if directory_fd is not None:
+            os.fchmod(fd, 0o600)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _tighten_existing_logs(log_dir: Path) -> None:
+    try:
+        with _private_directory(log_dir) as directory_fd:
+            for name in os.listdir(log_dir if directory_fd is None else directory_fd):
+                stem, _, suffix = name.rpartition(".")
+                if name == _LOG_NAME or (stem == _LOG_NAME and suffix.isdecimal()):
+                    try:
+                        fd = _open_private_log(log_dir / name, os.O_RDONLY, directory_fd)
+                    except FileNotFoundError:
+                        continue  # another cswap process rotated it
+                    os.close(fd)
+    except FileNotFoundError:
+        pass  # first emit creates the directory
 
 
 class _LazyDirRotatingFileHandler(RotatingFileHandler):
@@ -19,26 +83,57 @@ class _LazyDirRotatingFileHandler(RotatingFileHandler):
     no managed accounts) doesn't lay down ``cache/`` or log files inside the
     XDG path, which would later trip the legacy → XDG migration collision
     check if a legacy directory appeared between runs.
-
-    Log lines can name an account by its email, so the directory is created
-    0700 and the file 0600 instead of at the umask's modes. A rollover opens its new file
-    here too, and a rotated copy keeps the mode of the file it was.
     """
 
     def _open(self):  # type: ignore[override]
-        Path(self.baseFilename).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        stream = open(
-            self.baseFilename,
-            self.mode,
-            encoding=self.encoding,
-            errors=self.errors,
-            opener=_open_owner_only,
+        path = Path(self.baseFilename)
+        try:
+            path.parent.mkdir(mode=0o700, parents=True)
+        except FileExistsError:
+            pass
+        with _private_directory(path.parent) as directory_fd:
+            return self._builtin_open(
+                path,
+                self.mode,
+                encoding=self.encoding,
+                errors=self.errors,
+                opener=lambda path, flags: _open_private_log(
+                    Path(path), flags, directory_fd
+                ),
+            )
+
+    def doRollover(self):
+        _tighten_existing_logs(Path(self.baseFilename).parent)
+        super().doRollover()
+
+
+class _DiagnosticFilter(logging.Filter):
+    """Strip tracebacks and render exception arguments before any handler formats them."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        template = literal_diagnostic_template(
+            record.pathname, record.lineno,
+            (record.levelname.lower(), "log", "warn", "exception"),
+            record.msg,
         )
-        # A log an older version created at the umask's mode. Windows has no
-        # owner-only mode bits to set.
-        if os.name == "posix":
-            os.fchmod(stream.fileno(), 0o600)
-        return stream
+        if template is None:
+            record.msg = "Diagnostic message omitted"
+            record.args = ()
+        else:
+            record.msg = template
+            if isinstance(record.args, dict):
+                record.args = {key: diagnostic_argument(value) for key, value in record.args.items()}
+            else:
+                record.args = tuple(diagnostic_argument(value) for value in (record.args or ()))
+            try:
+                record.getMessage()
+            except (TypeError, ValueError, KeyError, OverflowError):
+                record.msg = "Diagnostic formatting failed"
+                record.args = ()
+        record.exc_info = None
+        record.exc_text = None
+        record.stack_info = None
+        return True
 
 
 def setup_logging(log_dir: Path, debug: bool = False) -> logging.Logger:
@@ -54,6 +149,7 @@ def setup_logging(log_dir: Path, debug: bool = False) -> logging.Logger:
     Returns:
         Configured logger instance.
     """
+    _tighten_existing_logs(log_dir)
     logger = logging.getLogger("claude-swap")
     logger.setLevel(logging.DEBUG if debug else logging.INFO)
 
@@ -62,7 +158,7 @@ def setup_logging(log_dir: Path, debug: bool = False) -> logging.Logger:
 
     # File handler - opens lazily so the dir is only created when something
     # is actually logged.
-    log_file = log_dir / "claude-swap.log"
+    log_file = log_dir / _LOG_NAME
     file_handler = _LazyDirRotatingFileHandler(
         log_file,
         maxBytes=1024 * 1024,  # 1MB
@@ -73,6 +169,7 @@ def setup_logging(log_dir: Path, debug: bool = False) -> logging.Logger:
     file_handler.setFormatter(
         logging.Formatter("%(asctime)s - %(levelname)s - %(message)s")
     )
+    file_handler.addFilter(_DiagnosticFilter())
     logger.addHandler(file_handler)
 
     # Console handler for debug mode
@@ -80,6 +177,7 @@ def setup_logging(log_dir: Path, debug: bool = False) -> logging.Logger:
         console_handler = logging.StreamHandler()
         console_handler.setLevel(logging.DEBUG)
         console_handler.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
+        console_handler.addFilter(_DiagnosticFilter())
         logger.addHandler(console_handler)
 
     return logger

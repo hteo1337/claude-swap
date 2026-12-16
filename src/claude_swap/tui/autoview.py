@@ -25,10 +25,13 @@ from textual.screen import Screen
 from textual.widgets import Footer, RichLog, Static
 
 from claude_swap import oauth
+from claude_swap.diagnostics import diagnostic_worker
 from claude_swap.autoswitch import (
     AutoSwitchEngine,
     AutoSwitchEvent,
     pct_label,
+    setting_interval_label,
+    setting_threshold_label,
 )
 from claude_swap.lines import binding_window
 from claude_swap.models import AccountSnapshot, AccountsSnapshot
@@ -175,9 +178,10 @@ class AutoScreen(Screen):
             return  # no net change: nothing to announce, no tick to force
         if self._engine is not None:
             self._engine.wake()  # show a decision at the new value now
+        threshold = setting_threshold_label("autoswitch.threshold", self._settings.threshold)
         self.query_one("#event-log", RichLog).write(
             Text(
-                f"— threshold set to {pct_label(self._settings.threshold)}% "
+                f"— threshold set to {threshold} "
                 "for this session —",
                 style=Palette.from_theme(self.app.current_theme).muted,
             )
@@ -201,17 +205,18 @@ class AutoScreen(Screen):
         palette = Palette.from_theme(self.app.current_theme)
         text = Text()
         text.append("auto-switch · ")
+        threshold = setting_threshold_label("autoswitch.threshold", self._settings.threshold)
         text.append(
-            f"threshold {pct_label(self._settings.threshold)}%",
+            f"threshold {threshold}",
             style=palette.accent if self._adjusting else "",
         )
         if self._settings.threshold != self._configured_threshold:
             text.append(" (session)", style=palette.muted)
         if self._settings.weekly_threshold is not None:
-            text.append(
-                f" · weekly {pct_label(self._settings.weekly_threshold)}%"
-            )
-        text.append(f" · poll every {self._settings.interval_seconds:.0f}s")
+            weekly = setting_threshold_label("autoswitch.weeklyThreshold", self._settings.weekly_threshold)
+            text.append(f" · weekly {weekly}")
+        interval = setting_interval_label(self._settings.interval_seconds)
+        text.append(f" · poll every {interval}")
         if self._adjusting:
             text.append("   ← → adjust · enter done", style=palette.muted)
         self.query_one("#auto-summary", Static).update(text)
@@ -227,7 +232,7 @@ class AutoScreen(Screen):
         )
         self._engine = engine
         self.run_worker(
-            engine.run_loop,
+            diagnostic_worker(engine.run_loop),
             thread=True,
             group="engine",
             exit_on_error=False,

@@ -20,8 +20,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable
 
+from claude_swap.diagnostics import authored_message, public_error_message
 from claude_swap import oauth, printer, usage_store
-from claude_swap.exceptions import ClaudeSwitchError
 from claude_swap.snapshot_source import SnapshotSource
 from claude_swap.switcher import last_seen_note, sentinel_note
 
@@ -38,6 +38,7 @@ class ActionResult:
     ok: bool
     output: str  # captured stdout+stderr, ANSI-colored (render with Text.from_ansi)
     payload: dict | None = None  # structured result for json-capable actions
+    diagnostics: tuple[str, ...] = ()
 
     @property
     def first_line(self) -> str:
@@ -65,21 +66,19 @@ def run_action(fn: Callable[[], dict | None]) -> ActionResult:
     saved_stdin = sys.stdin
     sys.stdin = io.StringIO()
     try:
-        with printer.force_color(), contextlib.redirect_stdout(
+        with printer.capture_diagnostics() as diagnostics, printer.force_color(), contextlib.redirect_stdout(
             buf
         ), contextlib.redirect_stderr(buf):
             try:
                 payload = fn()
-            except ClaudeSwitchError as e:
-                print(f"Error: {e}")
-                return ActionResult(False, buf.getvalue())
             except EOFError:
-                print("Error: interactive input is not available here.")
-                return ActionResult(False, buf.getvalue())
+                return ActionResult(False, authored_message("Error: interactive input is not available here."))
+            except Exception as e:
+                return ActionResult(False, authored_message("Error: {}", public_error_message(e)))
     finally:
         sys.stdin = saved_stdin
     return ActionResult(
-        True, buf.getvalue(), payload if isinstance(payload, dict) else None
+        True, buf.getvalue(), payload if isinstance(payload, dict) else None, tuple(diagnostics)
     )
 
 

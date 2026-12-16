@@ -18,8 +18,6 @@ accidentally swap their default keychain by running pytest.
 
 from __future__ import annotations
 
-import base64
-import json
 import os
 import subprocess
 import sys
@@ -125,154 +123,6 @@ class TestBackupCredentialsSecurity:
                 call("claude-swap", "account-None-bob@example.com"),
                 call("claude-swap", "account-None-bob@example.com.prev"),
             ])
-
-
-def _login(tag: str, *, mcp_bytes: int = 0) -> str:
-    """A stored login; ``mcp_bytes`` of MCP sign-in material makes it long."""
-    login = {"claudeAiOauth": {"accessToken": f"at-{tag}", "refreshToken": f"rt-{tag}"}}
-    if mcp_bytes:
-        login["mcpOAuth"] = {"server": {"accessToken": "m" * mcp_bytes}}
-    return json.dumps(login)
-
-
-class TestLongBackupGoesToItsFile:
-    """A backup too long for ``security -i`` stdin never reaches ``security``.
-
-    ``set_password`` could only hand such a value over in argv, which other
-    users of the machine can read. The backup is cswap's own, so it is kept
-    in its ``.enc`` file instead and the Keychain holds no copy of it.
-    """
-
-    NUM, EMAIL = "2", "a@example.com"
-    ITEM = ("claude-swap", "account-2-a@example.com")
-    PREV_ITEM = ("claude-swap", "account-2-a@example.com.prev")
-
-    @pytest.fixture
-    def store(self, macos_switcher):
-        return macos_switcher._store
-
-    @pytest.fixture
-    def keychain_writes(self, monkeypatch, block_real_keychain):
-        """Every value handed to ``set_password``, as ``(service, account, value)``."""
-        writes = []
-        fake_set = macos_keychain.set_password
-
-        def recording_set(service, account, password):
-            writes.append((service, account, password))
-            fake_set(service, account, password)
-
-        monkeypatch.setattr(macos_keychain, "set_password", recording_set)
-        return writes
-
-    def _enc(self, store) -> str | None:
-        path = store._backup_enc_path(self.NUM, self.EMAIL)
-        if not path.exists():
-            return None
-        return base64.b64decode(path.read_text(encoding="utf-8")).decode("utf-8")
-
-    def _write(self, store, login: str) -> None:
-        store._write_account_credentials(self.NUM, self.EMAIL, login)
-
-    def test_the_test_logins_sit_on_either_side_of_the_limit(self):
-        assert macos_keychain.fits_stdin(*self.ITEM, _login("short"))
-        assert not macos_keychain.fits_stdin(*self.ITEM, _login("long", mcp_bytes=2500))
-
-    def test_a_long_backup_is_kept_in_the_file(
-        self, store, block_real_keychain, keychain_writes
-    ):
-        long = _login("long", mcp_bytes=2500)
-        self._write(store, long)
-
-        assert keychain_writes == []
-        assert self.ITEM not in block_real_keychain.data
-        assert self._enc(store) == long
-        assert store._read_account_credentials(self.NUM, self.EMAIL) == long
-
-    def test_a_short_backup_still_goes_to_the_keychain(
-        self, store, block_real_keychain
-    ):
-        short = _login("short")
-        self._write(store, short)
-
-        assert block_real_keychain.data[self.ITEM] == short
-        assert self._enc(store) is None
-
-    def test_a_backup_that_grows_leaves_the_keychain(
-        self, store, block_real_keychain, keychain_writes
-    ):
-        short, long = _login("short"), _login("long", mcp_bytes=2500)
-        self._write(store, short)
-        self._write(store, long)
-
-        assert self.ITEM not in block_real_keychain.data  # no stale copy behind the file
-        assert self._enc(store) == long
-        assert store._read_account_credentials(self.NUM, self.EMAIL) == long
-        # The generation it replaced was short, so that one is retained in the Keychain.
-        assert block_real_keychain.data[self.PREV_ITEM] == short
-        assert all(macos_keychain.fits_stdin(*write) for write in keychain_writes)
-
-    def test_a_backup_that_shrinks_returns_to_the_keychain(
-        self, store, block_real_keychain, keychain_writes
-    ):
-        long, short = _login("long", mcp_bytes=2500), _login("short")
-        self._write(store, long)
-        self._write(store, short)
-
-        assert block_real_keychain.data[self.ITEM] == short
-        assert self._enc(store) is None  # the file would win the read otherwise
-        assert store._read_account_credentials(self.NUM, self.EMAIL) == short
-        # The long generation it replaced is retained in a file too.
-        assert self.PREV_ITEM not in block_real_keychain.data
-        assert store._read_previous_backup(self.NUM, self.EMAIL) == long
-        assert all(macos_keychain.fits_stdin(*write) for write in keychain_writes)
-
-    def test_one_previous_generation_is_kept_across_both_stores(
-        self, store, block_real_keychain, keychain_writes
-    ):
-        short_1, short_2 = _login("short-1"), _login("short-2")
-        long_1 = _login("long-1", mcp_bytes=2500)
-        long_2 = _login("long-2", mcp_bytes=2500)
-        prev_file = store._prev_backup_path(self.NUM, self.EMAIL)
-
-        self._write(store, short_1)
-        self._write(store, long_1)   # retains short_1 in the Keychain
-        self._write(store, long_2)   # retains long_1 in the file
-        assert self.PREV_ITEM not in block_real_keychain.data
-        assert store._read_previous_backup(self.NUM, self.EMAIL) == long_1
-
-        self._write(store, short_2)  # retains long_2 in the file
-        assert store._read_previous_backup(self.NUM, self.EMAIL) == long_2
-
-        self._write(store, short_1)  # retains short_2 in the Keychain
-        assert block_real_keychain.data[self.PREV_ITEM] == short_2
-        assert not prev_file.exists()  # it would be read in place of short_2
-        assert store._read_previous_backup(self.NUM, self.EMAIL) == short_2
-        assert all(macos_keychain.fits_stdin(*write) for write in keychain_writes)
-
-    def test_a_long_backup_needs_no_working_keychain_to_be_dropped_from(
-        self, store, monkeypatch
-    ):
-        """The stale-copy delete is best effort: the file write is what counts."""
-
-        def locked(*_a, **_kw):
-            raise macos_keychain.KeychainError("locked")
-
-        monkeypatch.setattr(macos_keychain, "delete_password", locked)
-        long = _login("long", mcp_bytes=2500)
-        self._write(store, long)
-
-        assert store._read_account_credentials(self.NUM, self.EMAIL) == long
-
-    def test_the_active_login_stays_in_the_keychain_whatever_its_length(
-        self, store, block_real_keychain, keychain_writes
-    ):
-        """Claude Code reads its login from the Keychain, so that one has no
-        other place to go; only the backups do."""
-        long = _login("long", mcp_bytes=2500)
-        store._write_oauth_credentials(long)
-
-        assert long in block_real_keychain.data.values()
-        assert [value for _service, _account, value in keychain_writes] == [long]
 
 
 # ---------------------------------------------------------------------------
@@ -1544,3 +1394,85 @@ class TestPinnedFileModeEndsWhenTheFileIsGone:
         store._read_active_credentials()
         assert store._use_keychain() is False
 
+
+
+def test_oversized_backup_keeps_keychain_usable_and_retains_previous_generation(
+    macos_switcher, keychain_stdin_writer,
+):
+    import stat
+
+    s = macos_switcher
+    email = "oversized@example.com"
+    user = f"account-1-{email}"
+    oversized = "x" * 3072
+    enc = s._backup_enc_path("1", email)
+    prev = s._store._prev_backup_path("1", email)
+
+    s._write_account_credentials("1", email, "original")
+    s._write_account_credentials("1", email, oversized)
+    assert s._read_account_credentials("1", email) == oversized
+    assert s._store._read_previous_backup("1", email) == "original"
+    assert s._store._use_keychain()
+    assert s._store._keychain_disabled_until == 0
+    if os.name == "posix":
+        assert stat.S_IMODE(enc.stat().st_mode) == 0o600
+
+    s._write_account_credentials("1", email, "next")
+    assert keychain_stdin_writer.get_password("claude-swap", user) == "next"
+    assert not enc.exists()
+    assert prev.is_file()
+    assert s._store._read_previous_backup("1", email) == oversized
+    if os.name == "posix":
+        assert stat.S_IMODE(prev.stat().st_mode) == 0o600
+
+    s._write_account_credentials("1", email, "another")
+    assert keychain_stdin_writer.get_password("claude-swap", user) == "another"
+    assert s._store._read_previous_backup("1", email) == "next"
+    assert not prev.exists()
+
+
+@pytest.mark.parametrize("kind", ["oauth", "api-key"])
+def test_oversized_active_write_uses_private_file_without_secret_in_argv(
+    macos_switcher, keychain_stdin_writer, kind,
+):
+    import stat
+
+    from claude_swap.credentials import (
+        CLAUDE_CODE_KEYCHAIN_SERVICE,
+        CLAUDE_CODE_MANAGED_KEYCHAIN_SERVICE,
+    )
+    from claude_swap.paths import get_credentials_path, get_global_config_path
+
+    account = macos_keychain.keychain_account_name()
+    s = macos_switcher
+    if kind == "oauth":
+        write = s._store._write_oauth_credentials
+        path = get_credentials_path()
+        service = CLAUDE_CODE_KEYCHAIN_SERVICE
+        prefix = ""
+    else:
+        write = s._store._write_managed_credentials
+        path = get_global_config_path()
+        service = CLAUDE_CODE_MANAGED_KEYCHAIN_SERVICE
+        prefix = "sk-ant-fake-"
+    oversized = prefix + "x" * (5 * 1024 - len(prefix))
+
+    with patch.object(macos_keychain.spawn, "run", wraps=macos_keychain.spawn.run) as spawn:
+        write(prefix + "original")
+        assert spawn.call_count == 1
+        write(oversized)
+        assert spawn.call_count == 1
+        assert keychain_stdin_writer.get_password(service, account) is None
+        assert s._read_active_credentials().value == oversized
+        assert s._store._use_keychain()
+        assert s._store._keychain_disabled_until == 0
+        if os.name == "posix":
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+        write(prefix + "next")
+        assert keychain_stdin_writer.get_password(service, account) == prefix + "next"
+
+    assert [call.args[0] for call in spawn.call_args_list] == [
+        ["/usr/bin/security", "-i"],
+        ["/usr/bin/security", "-i"],
+    ]

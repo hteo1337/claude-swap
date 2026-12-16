@@ -19,6 +19,7 @@ import logging
 import threading
 from dataclasses import replace
 
+from claude_swap.diagnostics import exception_summary
 from claude_swap.json_output import USAGE_TOKEN_EXPIRED
 from claude_swap.models import AccountSnapshot, AccountsSnapshot
 from claude_swap.switcher import ClaudeAccountSwitcher
@@ -65,8 +66,8 @@ class SnapshotSource:
             return
         try:
             self.switcher.refresh_subscription_plans()
-        except Exception:
-            _logger.debug("plan refresh failed", exc_info=True)
+        except Exception as exc:
+            _logger.debug("plan refresh failed (%s)", exception_summary(exc))
         finally:
             self._plans_lock.release()
 

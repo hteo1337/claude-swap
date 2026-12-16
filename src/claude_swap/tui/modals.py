@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 
 from rich.text import Text
@@ -10,6 +11,9 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, Static
+
+from claude_swap.diagnostics import render_emission, rendered_diagnostic
+from claude_swap.identity_format import AccountDisplayText
 
 
 class ConfirmModal(ModalScreen[bool]):
@@ -31,13 +35,17 @@ class ConfirmModal(ModalScreen[bool]):
     ) -> None:
         super().__init__()
         self._title = title
-        self._message = message
+        caller = sys._getframe(1)
+        self._message = (
+            message if type(message) is AccountDisplayText
+            else render_emission(message, caller.f_code.co_filename, caller.f_lineno, ("ConfirmModal",))
+        )
         self._yes_label = yes_label
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-box"):
             yield Label(self._title, classes="modal-title")
-            yield Static(self._message, classes="modal-body")
+            yield Static(self._message, classes="modal-body", markup=False)
             with Horizontal(classes="modal-buttons"):
                 yield Button(self._yes_label, id="yes")
                 yield Button("Cancel", id="no")
@@ -134,20 +142,24 @@ class AddTokenModal(ModalScreen["TokenForm | None"]):
 
 
 class OutputModal(ModalScreen[None]):
-    """Scrollable display of captured (ANSI-colored) action output."""
+    """Scrollable display of account results and bounded action diagnostics."""
 
     BINDINGS = [Binding("escape,q,enter", "dismiss_modal", "Close", show=False)]
 
-    def __init__(self, title: str, output: str) -> None:
+    def __init__(self, title: str, output: str | tuple[str, ...]) -> None:
         super().__init__()
-        self._title = title
-        self._output = output
+        self._title = rendered_diagnostic(title, "Action")
+        lines = (output,) if isinstance(output, str) else output
+        self._output = "\n".join(
+            Text.from_ansi(line).plain if type(line) is AccountDisplayText else rendered_diagnostic(line)
+            for line in lines
+        )
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-box modal-box-wide"):
             yield Label(self._title, classes="modal-title")
             with VerticalScroll(classes="modal-output"):
-                yield Static(Text.from_ansi(self._output.rstrip() or "(no output)"))
+                yield Static(self._output.rstrip() or "(no output)", markup=False)
             with Horizontal(classes="modal-buttons"):
                 yield Button("Close", id="close")
             yield Static("esc close", classes="modal-hint")

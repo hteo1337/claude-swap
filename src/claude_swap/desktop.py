@@ -82,8 +82,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from claude_swap.diagnostics import authored_message, diagnostic_paths, exception_summary
 from claude_swap import spawn
-from claude_swap.exceptions import ClaudeSwitchError, LockError
+from claude_swap.exceptions import DesktopError, LockError
 from claude_swap.locking import FileLock
 from claude_swap.paths import get_default_claude_config_home
 
@@ -92,7 +93,7 @@ _logger = logging.getLogger("claude-swap")
 BUNDLE_ID = "com.anthropic.claudefordesktop"
 DESKTOP_DIRNAME = "desktop"
 DOWNLOAD_URL = "https://claude.ai/download"
-UNSUPPORTED = "cswap desktop works on macOS and Windows only for now."
+UNSUPPORTED = authored_message("cswap desktop works on macOS and Windows only for now.")
 
 LAUNCH_LOCK = ".cswap-desktop.lock"
 # Measured on 18.35363.2: on macOS the main process was in the process list
@@ -122,7 +123,7 @@ _ACTIVATE_SCRIPT = (
 _WINDOWS_LAUNCHER = ("AnthropicClaude", "claude.exe")
 _WINDOWS_LAUNCHER_HINT = "%LOCALAPPDATA%\\AnthropicClaude\\claude.exe"
 _LOCK_FILE = "lockfile"
-_WINDOWS_QUIT_HINT = (
+_WINDOWS_QUIT_HINT = authored_message(
     " Closing a window does not quit the app there: choose Exit in the File "
     "menu of the window. `cswap desktop <account>` shows a closed window "
     "again."
@@ -137,10 +138,6 @@ _TOKEN_DUPLICATE = 0x0002
 _TOKEN_QUERY = 0x0008
 _DETACHED_PROCESS = 0x00000008
 _CREATE_NEW_PROCESS_GROUP = 0x00000200
-
-
-class DesktopError(ClaudeSwitchError):
-    """A Claude Desktop window could not be opened, or its folder removed."""
 
 
 @dataclass(frozen=True)
@@ -289,7 +286,7 @@ def _lock_held(profile: Path) -> bool | None:
     try:
         error = _open_error(profile / _LOCK_FILE)
     except OSError as e:
-        _logger.debug("desktop: could not ask for the lock file in %s: %s", profile, e)
+        _logger.debug("desktop: could not ask for the lock file in %s: %s", profile, exception_summary(e))
         return None
     if error in (0, _ERROR_FILE_NOT_FOUND, _ERROR_PATH_NOT_FOUND):
         return False
@@ -325,25 +322,29 @@ def _pid(copy: list[int] | bool) -> int | None:
     return copy[0] if isinstance(copy, list) else None
 
 
+def unsupported_error() -> DesktopError:
+    return DesktopError(authored_message("cswap desktop works on macOS and Windows only for now."))
+
+
 def cannot_tell() -> str:
     """Why it could not be told whether a copy is running, as the start of a
     sentence."""
     if _windows():
-        return "Could not check the lock file Claude Desktop keeps in its data folder"
-    return "Could not read the process list"
+        return authored_message("Could not check the lock file Claude Desktop keeps in its data folder")
+    return authored_message("Could not read the process list")
 
 
 def _quit_hint() -> str:
     """What a refusal adds after telling the person to quit a window."""
-    return _WINDOWS_QUIT_HINT if _windows() else ""
+    return _WINDOWS_QUIT_HINT if _windows() else authored_message("")
 
 
 def _not_on_folder_hint() -> str:
     """What the report of a start that did not show up adds on Windows,
     where a copy shows up by taking the lock file in its folder."""
     if not _windows():
-        return ""
-    return (
+        return authored_message("")
+    return authored_message(
         " If your normal Claude Desktop window came forward instead, this "
         "version of the app did not use the folder cswap gave it."
     )
@@ -366,9 +367,13 @@ def open_folders(backup_dir: Path) -> set[str] | None:
         return set()
     except OSError as e:
         raise DesktopError(
-            f"Could not list the folders in {root}, so cswap cannot tell "
-            f"whether a Claude Desktop window is using one of them: {e}"
-        ) from e
+            authored_message(
+                'Could not list the folders in {}, so cswap cannot tell whether a Claude Desktop '
+                'window is using one of them: {}',
+                root,
+                exception_summary(e),
+            )
+        ) from None
     if not names:
         return set()
     look = _look()
@@ -400,12 +405,10 @@ def _start_mac(profile: Path) -> None:
             env=_launch_env(),
         )
     except (OSError, subprocess.SubprocessError) as e:
-        raise DesktopError(f"Could not start Claude Desktop: {e}") from e
+        raise DesktopError(authored_message('Could not start Claude Desktop: {}', exception_summary(e))) from None
     if proc.returncode != 0:
-        detail = (proc.stderr or "").strip().splitlines()
         raise DesktopError(
-            "Could not start Claude Desktop. Is it installed? "
-            f"({DOWNLOAD_URL})" + (f"\n{detail[-1]}" if detail else "")
+            authored_message('Could not start Claude Desktop (exit {}). Is it installed? (https://claude.ai/download)', proc.returncode)
         )
 
 
@@ -506,22 +509,22 @@ def _start_windows(profile: Path) -> None:
         env = _login_env()
     except OSError as e:
         raise DesktopError(
-            f"Could not read the variables to start Claude Desktop with: {e}"
-        ) from e
+            authored_message('Could not read the variables to start Claude Desktop with: {}', exception_summary(e))
+        ) from None
     local = next((v for k, v in env.items() if k.upper() == "LOCALAPPDATA"), "")
     launcher = Path(local, *_WINDOWS_LAUNCHER)
     if not local or not launcher.is_file():
-        raise DesktopError(
-            "Could not start Claude Desktop: no launcher at "
-            f"{launcher if local else _WINDOWS_LAUNCHER_HINT}. Is the app "
-            f"installed? ({DOWNLOAD_URL}) cswap desktop works with the app "
-            "installed per user. The MSIX package of the app is not "
-            "supported: it was not tried."
-        )
+        hint = launcher if local else authored_message("%LOCALAPPDATA%/AnthropicClaude/claude.exe")
+        raise DesktopError(authored_message(
+            "Could not start Claude Desktop: no launcher at {}. Is the app installed? "
+            "(https://claude.ai/download) cswap desktop works with the app installed per user. "
+            "The MSIX package of the app is not supported: it was not tried.",
+            hint,
+        ))
     try:
         _spawn_detached([str(launcher), f"--user-data-dir={profile}"], env)
     except OSError as e:
-        raise DesktopError(f"Could not start Claude Desktop: {e}") from e
+        raise DesktopError(authored_message('Could not start Claude Desktop: {}', exception_summary(e))) from None
 
 
 def _start(profile: Path) -> None:
@@ -566,8 +569,10 @@ def _launch_lock() -> FileLock:
     lock = FileLock(launch_lock_path(), timeout=_LOCK_TIMEOUT_S)
     if not lock.acquire():
         raise LockError(
-            "Another cswap is opening a Claude Desktop window or deleting "
-            "its folder; try again."
+            authored_message(
+                "Another cswap is opening a Claude Desktop window or deleting "
+                "its folder; try again."
+            )
         )
     return lock
 
@@ -600,14 +605,17 @@ def open_window(profile: Path) -> OpenResult:
     function exists to prevent.
     """
     if not supported():
-        raise DesktopError(UNSUPPORTED)
+        raise unsupported_error()
     lock = _launch_lock()
     try:
         running = _copy_on(profile)
         if running is None:
             raise DesktopError(
-                f"{cannot_tell()}, so cswap cannot tell "
-                "whether this window is already open. Nothing was started."
+                authored_message(
+                    '{}, so cswap cannot tell whether this window is already open. Nothing was '
+                    'started.',
+                    cannot_tell(),
+                )
             )
         if running:
             _bring_forward(profile, running)
@@ -621,17 +629,21 @@ def open_window(profile: Path) -> OpenResult:
             profile.mkdir(mode=0o700, exist_ok=True)
         except FileNotFoundError:
             raise DesktopError(
-                "cswap's data was removed while this waited (`cswap purge`?). "
-                "Nothing was started."
+                authored_message(
+                    "cswap's data was removed while this waited (`cswap purge`?). "
+                    "Nothing was started."
+                )
             ) from None
         first_use = not has_profile(profile)
         _start(profile)
         started = _wait_for(lambda: _copy_on(profile), _START_TIMEOUT_S)
         if not started:
             raise DesktopError(
-                "Claude Desktop was started but did not show up within "
-                f"{_START_TIMEOUT_S:.0f} seconds. Check whether a window "
-                "opened before running this again." + _not_on_folder_hint()
+                authored_message(
+                    "Claude Desktop was started but did not show up within {:.0f} seconds. "
+                    "Check whether a window opened before running this again.{}",
+                    _START_TIMEOUT_S, _not_on_folder_hint(),
+                )
             )
         folder_unused = first_use and not _wait_for(
             lambda: has_profile(profile), _FIRST_FILES_TIMEOUT_S
@@ -702,15 +714,20 @@ def ensure_none_open(backup_dir: Path) -> None:
     open_now = open_folders(backup_dir)
     if open_now is None:
         raise DesktopError(
-            f"{cannot_tell()}, so cswap cannot tell whether "
-            f"a Claude Desktop window is using a folder in {root}. Nothing "
-            "was deleted."
+            authored_message(
+                '{}, so cswap cannot tell whether a Claude Desktop window is using a folder in '
+                '{}. Nothing was deleted.',
+                cannot_tell(),
+                root,
+            )
         )
     if open_now:
         raise DesktopError(
-            "Claude Desktop window(s) opened with `cswap desktop` are "
-            f"running: {', '.join(sorted(open_now))}. Quit them first, then "
-            "run this again." + _quit_hint()
+            authored_message(
+                "Claude Desktop window(s) opened with `cswap desktop` are "
+                "running: {}. Quit them first, then run this again.{}",
+                diagnostic_paths(Path(name) for name in sorted(open_now)), _quit_hint(),
+            )
         )
 
 
@@ -721,11 +738,17 @@ def ensure_closed(profile: Path) -> None:
     running = _copy_on(profile)
     if running is None:
         raise DesktopError(
-            f"{cannot_tell()}, so cswap cannot tell whether "
-            f"a Claude Desktop window is using {profile}. Nothing was deleted."
+            authored_message(
+                '{}, so cswap cannot tell whether a Claude Desktop window is using {}. Nothing '
+                'was deleted.',
+                cannot_tell(),
+                profile,
+            )
         )
     if running:
         raise DesktopError(
-            f"A Claude Desktop window is open on {profile}. Quit that "
-            "window, then run this again." + _quit_hint()
+            authored_message(
+                "A Claude Desktop window is open on {}. Quit that window, then run this again.{}",
+                profile, _quit_hint(),
+            )
         )

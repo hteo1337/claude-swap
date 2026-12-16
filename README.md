@@ -31,10 +31,10 @@ uv tool install claude-swap     # or: pipx install claude-swap
 ### Updating
 
 ```bash
-cswap upgrade
+qsw claude upgrade
 ```
 
-It finds your uv or pipx install and upgrades it. On Windows it prints the command to run instead.
+QuotaSwap manages updates for this fork, including installations with `updates.check` enabled.
 
 ## Usage
 
@@ -244,7 +244,7 @@ cswap unclaimed                 # List stashed credential entries (slot + why th
 cswap unclaimed --purge ID      # Drop one (deletes its bytes; recover with `cswap login`)
 cswap tui                       # Interactive dashboard (also: bare `cswap`)
 cswap watch                     # Dashboard, opened on the live watch page
-cswap upgrade                   # Upgrade claude-swap to the latest version
+qsw claude upgrade              # Upgrade claude-swap through QuotaSwap
 cswap purge                     # Remove all claude-swap data
 ```
 
@@ -312,7 +312,7 @@ cswap menubar --uninstall-service   # stop it and remove the LaunchAgent
 cswap menubar --foreground          # run attached to this terminal, for debugging
 ```
 
-`cswap upgrade` restarts a running menu bar when the build changed. The wrapper app in `/Applications`, file locations, environment handling and the Login Items switch are in [docs/menubar.md](https://github.com/realiti4/claude-swap/blob/main/docs/menubar.md).
+The wrapper app in `/Applications`, file locations, environment handling and the Login Items switch are in [docs/menubar.md](https://github.com/realiti4/claude-swap/blob/main/docs/menubar.md).
 
 </details>
 
@@ -333,10 +333,9 @@ cswap config set autoswitch.weeklyThreshold 97  # own switch line for the 7-day/
 cswap config set autoswitch.model Fable   # per-model switching (see "auto"); Fable,Opus for several
 cswap config set claude.disableAccountDialog true  # open Claude Code sessions carry on after a switch (see "auto")
 cswap config set run.shareHistory false   # each account keeps its own chat history (see "run")
-cswap config set updates.check false      # no daily PyPI lookup for the "newer version" hint
 cswap config set usage.headerProbe true   # opt in: setup-token usage via a 1-token request (see "add-token")
 cswap config set usage.fableProbe true    # opt in: also their Fable weekly limit, via a 1-token Fable request
-cswap config set usage.requestLog true    # opt in: log one line per usage request (slot, token tag, request id, cf-ray)
+cswap config set usage.requestLog true    # opt in: log one line per usage request (slot, token tag, quota status)
 cswap config unset autoswitch.threshold   # back to the default
 cswap config path                         # where settings.json lives
 ```

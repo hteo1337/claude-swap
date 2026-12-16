@@ -56,7 +56,7 @@ def fetch_outcome(monkeypatch):
                 raise error
             return response
 
-        monkeypatch.setattr(oauth.urllib.request, "urlopen", urlopen)
+        monkeypatch.setattr(oauth, "open_no_redirect", urlopen)
         return oauth.try_fetch_usage_for_account(
             "2", "weekly@example.com", _CREDENTIALS, is_active=False,
         )
@@ -280,7 +280,7 @@ def test_a_rejected_probe_with_an_unreadable_window_keeps_its_refusal(
             oauth.USAGE_PROBE_URL, 429, "Too Many", hdrs=headers, fp=None,
         )
 
-    monkeypatch.setattr(oauth.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(oauth, "open_no_redirect", urlopen)
     setup_token = json.dumps({"claudeAiOauth": {
         "accessToken": "setup-access", "scopes": ["user:inference"],
     }})

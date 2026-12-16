@@ -11,7 +11,11 @@ import contextlib
 import os
 import sys
 import time
+from contextvars import ContextVar
 from pathlib import Path
+
+from claude_swap.diagnostics import render_emission
+from claude_swap.identity_format import AccountDisplayText
 
 # ANSI escape codes -- structural, theme-independent
 _RESET = "\033[0m"
@@ -188,19 +192,51 @@ def yellowed(text: str) -> str:
 # --- Line printers (call print() internally) ---
 
 
-def error(msg: str) -> None:
-    """Print an error message (red) to stderr."""
-    print(_style(msg, _pal("red")), file=sys.stderr)
+_diagnostic_capture: ContextVar[list[str] | None] = ContextVar("diagnostic_capture", default=None)
 
 
-def warning(msg: str, *, file=None) -> None:
-    """Print a warning message (yellow).
+@contextlib.contextmanager
+def capture_diagnostics():
+    """Collect renderer-owned output for an action's result dialog."""
+    messages: list[str] = []
+    token = _diagnostic_capture.set(messages)
+    try:
+        yield messages
+    finally:
+        _diagnostic_capture.reset(token)
 
-    ``file`` routes it elsewhere than stdout — stderr for anything a
-    long-running process emits, since stderr stays line-buffered when it is
-    redirected to a file and stdout does not.
-    """
-    print(_style(msg, _pal("yellow")), file=file)
+
+def _print_diagnostic(message: str, color: str, file) -> None:
+    captured = _diagnostic_capture.get()
+    if captured is not None:
+        captured.append(message)
+    print(_style(message, _pal(color)), file=file)
+
+
+def print_account_display(message: str) -> None:
+    """Print an account result and preserve its identity in the TUI result."""
+    captured = _diagnostic_capture.get()
+    if captured is not None:
+        captured.append(AccountDisplayText(message))
+    print(message)
+
+
+def error(template: str | BaseException, *fields: object) -> None:
+    """Print a bounded diagnostic (red) to stderr."""
+    caller = sys._getframe(1)
+    message = render_emission(
+        template, caller.f_code.co_filename, caller.f_lineno, ("error", "print_error"), fields,
+    )
+    _print_diagnostic(message, "red", sys.stderr)
+
+
+def warning(template: str | BaseException, *fields: object, file=None) -> None:
+    """Print a bounded diagnostic (yellow)."""
+    caller = sys._getframe(1)
+    message = render_emission(
+        template, caller.f_code.co_filename, caller.f_lineno, ("warning", "print_warning"), fields,
+    )
+    _print_diagnostic(message, "yellow", file)
 
 
 # --- Display helpers for process detection ---

@@ -9,11 +9,19 @@ the single ``json.dumps`` (see cli.py).
 from __future__ import annotations
 
 import math
+import re
 from datetime import datetime, timezone
 
 from claude_swap import oauth, pace, subscription
+from claude_swap.diagnostics import (
+    authored_message, diagnostic_choice, diagnostic_data, diagnostic_stash_id,
+    diagnostic_status, exception_summary,
+    public_error_message, rendered_diagnostic,
+)
+from claude_swap.identity_format import AccountDisplayText, slot_text, valid_organization_uuid
 from claude_swap.models import AccountPolicy
 from claude_swap.poll_policy import parse_reset_ts
+from claude_swap.settings import MODEL_NAME_PATTERN
 
 # Bump only on a breaking change to any payload shape. Scripts key off this.
 SCHEMA_VERSION = 1
@@ -43,6 +51,69 @@ USAGE_RELOGIN_REQUIRED = "re-login needed"
 # (stash the foreign credential, restore the slot's backup), so autoswitch
 # should treat the active as unknown-headroom and fail over.
 USAGE_FOREIGN_CREDENTIAL = "foreign credential"
+
+
+_ENUM_TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}", re.ASCII)
+_DIAGNOSTIC_FIELDS = frozenset({
+    "detail", "message", "warnings", "duplicateAccountWarnings", "lockstepUsageWarnings",
+})
+_SLOT_MAPS = frozenset({"accounts", "totals", "headroomPct", "fetchErrors", "windowsPct"})
+_UNKNOWN_SLOTS = frozenset({"?", "uncertain*"})
+
+_SWITCH_REASONS = (
+    "switched", "already-active", "unmanaged-account", "only-one-account",
+    "usage-unavailable", "already-best", "candidates-exhausted", "no-valid-target",
+    "unmanaged-active-account", "no-active-account", "active-api-key", "active-usage-stale",
+    "below-threshold", "active-idle", "active-usage-unknown", "cooldown", "no-candidates",
+    "active-usage-refreshed", "already-consuming-priority", "no-qualifying-candidate",
+    "no-comparison", "reset-unknown", "already-consuming-soonest", "stale-usage",
+    "no-viable-target", "no-verified-target", "credentials-replaced", "invalid_grant",
+    "no_refresh_token", "expired", "relogin_required", "dead-token", "identity-conflict",
+)
+
+
+def public_switch_reason(value: object) -> str:
+    return diagnostic_choice(value, *_SWITCH_REASONS) or authored_message("unknown reason")
+
+
+def public_model_name(value: object) -> str:
+    return diagnostic_choice(value, "5h", "7d", "$") or diagnostic_data(value, MODEL_NAME_PATTERN, limit=64)
+
+
+def public_timestamp(value: object) -> str:
+    if isinstance(value, str) and len(value) <= 40 and parse_reset_ts(value) is not None:
+        return diagnostic_data(value, limit=40)
+    return authored_message("<redacted>")
+
+
+def bounded_json(value: object, field: str = "") -> object:
+    """Bound diagnostics while preserving account email identities as stored."""
+    if isinstance(value, str):
+        if field == "message" and type(value) is AccountDisplayText:
+            return value
+        if field in _DIAGNOSTIC_FIELDS:
+            return rendered_diagnostic(value, "" if value == "" else "<redacted>")
+        if field in {"usageError", "fetchErrors"}:
+            return diagnostic_status(value)
+        if field == "unclaimedCredentials":
+            return diagnostic_stash_id(value)
+        if field == "organizationUuid":
+            return value if valid_organization_uuid(value) else "<redacted>"
+        if field in {"account", "number"}:
+            return value if value in _UNKNOWN_SLOTS or slot_text(value) else "<invalid id>"
+        return value
+    if isinstance(value, list):
+        return [bounded_json(item, "" if field == "accounts" else field) for item in value]
+    if not isinstance(value, dict):
+        return value
+
+    if field in _SLOT_MAPS:
+        return {
+            key: bounded_json(item, "fetchErrors" if field == "fetchErrors" else "")
+            for key, item in value.items()
+            if key in _UNKNOWN_SLOTS or slot_text(key) is not None
+        }
+    return {key: bounded_json(item, key) for key, item in value.items()}
 
 
 def _window_to_json(entry: dict) -> dict:
@@ -184,8 +255,10 @@ def _window_from_json(window: object, label: str, nullable: bool = False) -> dic
             raise ValueError(f"{label}.resetsAt must be an ISO-8601 string")
         try:
             out["countdown"], out["clock"] = oauth.format_reset(resets_at)
-        except (ValueError, TypeError):
-            raise ValueError(f"{label}.resetsAt is not an ISO-8601 time: {resets_at!r}")
+        except (ValueError, TypeError) as exc:
+            raise ValueError(
+                f"{label}.resetsAt is not an ISO-8601 time ({exception_summary(exc)})"
+            ) from None
         out["resets_at"] = resets_at
     return out
 
@@ -338,7 +411,7 @@ def usage_failure_fields(
     already explains the null ``usage``, so nothing is added to it."""
     if status != "unavailable" or not last_error:
         return {}
-    out = {"usageError": last_error}
+    out = {"usageError": diagnostic_status(last_error)}
     if backoff_until is not None:
         out["usageRetryAt"] = _timestamp(backoff_until)
     return out
@@ -454,8 +527,8 @@ def account_row(
 
 
 def error_envelope(exc: Exception) -> dict:
-    """The structured error payload emitted on a handled ClaudeSwitchError."""
+    """The structured error payload for a handled command failure."""
     return {
         "schemaVersion": SCHEMA_VERSION,
-        "error": {"type": type(exc).__name__, "message": str(exc)},
+        "error": {"type": diagnostic_data(type(exc).__name__, _ENUM_TOKEN, limit=80), "message": public_error_message(exc)},
     }

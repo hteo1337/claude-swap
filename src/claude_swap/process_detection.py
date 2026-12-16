@@ -16,6 +16,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from claude_swap.diagnostics import exception_summary
 from claude_swap import spawn
 from claude_swap.paths import get_claude_config_home
 
@@ -268,7 +269,7 @@ def scan_sessions(claude_dir: Path | None = None) -> tuple[list[ClaudeSession], 
     except FileNotFoundError:
         return [], 0
     except OSError as exc:
-        logger.debug("Cannot list session directory %s: %s", sessions_dir, exc)
+        logger.debug("Cannot list session directory %s: %s", sessions_dir, exception_summary(exc))
         return [], 1
 
     sessions = []
@@ -309,7 +310,7 @@ def scan_sessions(claude_dir: Path | None = None) -> tuple[list[ClaudeSession], 
             OSError,
         ) as exc:
             unreadable += 1
-            logger.debug("Skipping session file %s: %s", path, exc)
+            logger.debug("Skipping session file %s: %s", path, exception_summary(exc))
     return sessions, unreadable
 
 
@@ -358,7 +359,7 @@ def list_ide_instances(claude_dir: Path | None = None) -> list[IdeInstance]:
             RecursionError,         # pathologically nested JSON in json.loads
             OSError,
         ) as exc:
-            logger.debug("Skipping IDE lockfile %s: %s", path, exc)
+            logger.debug("Skipping IDE lockfile %s: %s", path, exception_summary(exc))
     return instances
 
 

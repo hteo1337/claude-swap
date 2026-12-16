@@ -97,7 +97,8 @@ class TestConfigList:
         assert by_key["autoswitch.weeklyThreshold"]["value"] is None
         assert by_key["autoswitch.weeklyThreshold"]["isSet"] is False
         assert by_key["autoswitch.includeApiKeyAccounts"]["value"] is False
-        assert by_key["updates.check"]["value"] is True
+        assert by_key["updates.check"]["value"] is False
+        assert by_key["updates.check"]["isSet"] is False
         assert payload["unrecognized"] == []
 
     def test_list_warns_about_keys_nothing_reads(self, temp_home, capsys):
@@ -117,13 +118,10 @@ class TestConfigList:
         assert "(default)" in hysteresis_line
         assert "hysteresisPCT" not in out
         assert (
-            "settings.json: 'autoswitch.hysteresisPCT' is not a key this version "
-            "reads, so it has no effect; did you mean autoswitch.hysteresisPct?"
+            "settings.json: An unknown key has no effect; did you mean autoswitch.hysteresisPct?"
         ) in err
-        assert (
-            "settings.json: 'autoswitch.futureKnob' is not a key this version "
-            "reads, so it has no effect"
-        ) in err
+        assert "settings.json: An unknown key has no effect" in err
+        assert "futureKnob" not in err
         assert "did you mean autoswitch.futureKnob" not in err
 
     def test_list_is_quiet_when_every_key_is_read(self, temp_home, capsys):
@@ -132,7 +130,7 @@ class TestConfigList:
         assert code == 0
         assert "settings.json" not in err
 
-    def test_json_list_names_keys_nothing_reads(self, temp_home, capsys):
+    def test_json_list_preserves_suggestions_without_echoing_unknown_keys(self, temp_home, capsys):
         path = _settings_file(capsys)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({
@@ -145,12 +143,12 @@ class TestConfigList:
         assert "settings.json" not in err
         payload = json.loads(out)
         assert payload["unrecognized"] == [
-            {"key": "autoSwitch", "suggestion": "autoswitch"},
+            {"key": "<unknown key>", "suggestion": "autoswitch"},
             {
-                "key": "autoswitch.cooldownSecond",
+                "key": "<unknown key>",
                 "suggestion": "autoswitch.cooldownSeconds",
             },
-            {"key": "autoswitch.futureKnob", "suggestion": None},
+            {"key": "<unknown key>", "suggestion": None},
         ]
         # Reported beside the settings, never as one of them.
         assert "autoswitch.cooldownSecond" not in {
@@ -618,3 +616,83 @@ class TestDisableAccountDialogCli:
         assert code == 1
         assert "expects true or false" in err
         assert not claude_settings.exists()
+
+
+def test_json_config_list_omits_a_rejected_unknown_key(temp_home, capsys):
+    marker = "sk-ant-oat01-synthetic-json-key-marker"
+    path = _settings_file(capsys)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({marker: True}))
+
+    code, out, err = _run(["list", "--json"], capsys)
+
+    assert code == 0
+    assert marker not in out + err
+    assert json.loads(out)["unrecognized"] == [{"key": "<unknown key>", "suggestion": None}]
+
+
+def test_config_set_rejects_bad_model_value_without_echoing_it(temp_home, capsys):
+    marker = "sk-ant-oat01-synthetic-model-setting-marker"
+    code, out, err = _run(["set", "autoswitch.model", marker], capsys)
+    assert code == 1
+    assert marker not in out + err
+    assert "model name" in err
+    assert not _settings_file(capsys).exists()
+
+
+@pytest.mark.parametrize("overlay", [False, True], ids=["base", "override"])
+def test_config_display_redacts_hand_stored_bad_model(temp_home, capsys, overlay):
+    marker = "sk-ant-oat01-synthetic-stored-model-marker"
+    path = _settings_file(capsys)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"autoswitch": {"model": "Fable"}}))
+    if overlay:
+        path = path.with_name("settings.local.json")
+    path.write_text(json.dumps({"autoswitch": {"model": marker}}))
+
+    code, out, err = _run(["list", "--json"], capsys)
+    assert code == 0
+    assert marker not in out + err
+    row, = [item for item in json.loads(out)["settings"] if item["key"] == "autoswitch.model"]
+    assert row == {"key": "autoswitch.model", "value": "<redacted>", "isSet": True}
+    code, out, err = _run(["get", "autoswitch.model"], capsys)
+    assert code == 0
+    assert marker not in out + err
+    assert out.strip() == "<redacted>"
+    code, out, err = _run(["get", "autoswitch.model", "--json"], capsys)
+    assert code == 0
+    assert marker not in out + err
+    assert json.loads(out)["value"] == "<redacted>"
+    assert json.loads(path.read_text())["autoswitch"]["model"] == marker
+
+
+def test_config_model_setting_keeps_normal_names(temp_home, capsys):
+    value = "Fable, Claude Opus 4.7"
+    code, _, _ = _run(["set", "autoswitch.model", value], capsys)
+    assert code == 0
+    code, out, _ = _run(["list", "--json"], capsys)
+    assert code == 0
+    row, = [item for item in json.loads(out)["settings"] if item["key"] == "autoswitch.model"]
+    assert row["value"] == value
+    code, out, _ = _run(["get", "autoswitch.model"], capsys)
+    assert code == 0 and out.strip() == value
+
+
+@pytest.mark.parametrize("valid", [False, True], ids=["invalid-base", "normal-base"])
+def test_config_unset_renders_the_revealed_base_model(temp_home, capsys, valid):
+    marker = "sk-ant-oat01-synthetic-unset-model-marker"
+    base = _settings_file(capsys)
+    base.parent.mkdir(parents=True, exist_ok=True)
+    base_value = "Opus" if valid else marker
+    base.write_text(json.dumps({"autoswitch": {"model": base_value}}))
+    overlay = base.with_name("settings.local.json")
+    overlay.write_text(json.dumps({"autoswitch": {"model": "Sonnet"}}))
+
+    code, out, err = _run(["unset", "autoswitch.model"], capsys)
+
+    assert code == 0
+    assert marker not in out + err
+    displayed = "Opus" if valid else "<redacted>"
+    assert f"now {displayed}, from settings.json" in out
+    assert "autoswitch" not in json.loads(overlay.read_text())
+    assert json.loads(base.read_text())["autoswitch"]["model"] == base_value

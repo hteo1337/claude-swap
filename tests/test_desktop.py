@@ -345,7 +345,8 @@ class TestStart:
         with pytest.raises(desktop.DesktopError) as caught:
             desktop._start_mac(tmp_path)
         assert desktop.DOWNLOAD_URL in str(caught.value)
-        assert "Unable to find application" in str(caught.value)
+        assert "exit 1" in str(caught.value)
+        assert "Unable to find application" not in str(caught.value)
 
 
 class TestFolderFacts:
@@ -416,8 +417,9 @@ class TestFolderFacts:
             Path, "is_dir", lambda self, **kw: self != root and is_dir(self, **kw)
         )
         monkeypatch.setattr(desktop.os, "scandir", scandir)
-        with pytest.raises(desktop.DesktopError, match="no access"):
+        with pytest.raises(desktop.DesktopError, match="PermissionError") as exc:
             desktop.open_folders(tmp_path)
+        assert "no access" not in str(exc.value)
         with pytest.raises(desktop.DesktopError, match="Could not list"):
             desktop.ensure_none_open(tmp_path)
 
@@ -435,8 +437,9 @@ class TestFolderFacts:
             yield [Entry()]
 
         monkeypatch.setattr(desktop.os, "scandir", scandir)
-        with pytest.raises(desktop.DesktopError, match="no access"):
+        with pytest.raises(desktop.DesktopError, match="PermissionError") as exc:
             desktop.open_folders(tmp_path)
+        assert "no access" not in str(exc.value)
 
     def test_no_folders_means_no_window_without_a_look_at_what_runs(
         self, mac: FakeMac, tmp_path: Path
@@ -804,8 +807,9 @@ class TestStartOnWindows:
             raise OSError("no token")
 
         monkeypatch.setattr(desktop, "_login_env", login_env)
-        with pytest.raises(desktop.DesktopError, match="no token"):
+        with pytest.raises(desktop.DesktopError, match="OSError") as exc:
             desktop._start_windows(Path("x"))
+        assert "no token" not in str(exc.value)
         assert self.spawned == []
 
     def test_a_launcher_that_cannot_be_run_is_reported(

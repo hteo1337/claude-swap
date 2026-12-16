@@ -16,9 +16,11 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
+from claude_swap.diagnostics import authored_message
 from claude_swap.autoswitch import NoSwitchEvent, SwitchEvent
 from claude_swap.json_output import USAGE_API_KEY, USAGE_TOKEN_EXPIRED
 from claude_swap.models import AccountSnapshot, AccountsSnapshot
@@ -322,7 +324,7 @@ class TestFormatting:
 
         for sentinel, note in SENTINEL_NOTES.items():
             assert tui_data.sentinel_label(sentinel) == note
-        assert tui_data.sentinel_label("unknown state") == "unknown state"
+        assert tui_data.sentinel_label("sk-ant-oat01-synthetic-sentinel-marker") == "usage unavailable"
 
     def test_sentinel_card_shows_last_seen_like_cswap_list(self):
         # A sentinel is a live overlay — the entry can still carry the last
@@ -792,7 +794,7 @@ class TestRunAction:
         from claude_swap.exceptions import ClaudeSwitchError
 
         def fn():
-            raise ClaudeSwitchError("boom")
+            raise ClaudeSwitchError(authored_message("boom"))
 
         result = tui_data.run_action(fn)
         assert not result.ok
@@ -820,6 +822,42 @@ class TestRunAction:
 
 @pytest.mark.asyncio
 class TestDashboard:
+    async def test_switch_worker_does_not_render_raw_credential_error(
+        self, tmp_path, temp_home, mock_claude_config, sample_sequence_data, monkeypatch,
+    ):
+        from claude_swap.switcher import ClaudeAccountSwitcher
+
+        from claude_swap.models import Platform
+
+        switcher = ClaudeAccountSwitcher()
+        switcher.platform = Platform.LINUX
+        switcher._setup_directories()
+        switcher._write_json(switcher.sequence_file, sample_sequence_data)
+        target = sample_sequence_data["accounts"]["2"]["email"]
+        switcher._write_account_credentials("2", target, '{"claudeAiOauth":{"accessToken":"fake-target"}}')
+        switcher._write_account_config("2", target, json.dumps({"oauthAccount": {"emailAddress": target}}))
+        marker = "synthetic-live-credential-read-marker"
+        read = MagicMock(side_effect=OSError(marker))
+        monkeypatch.setattr(switcher, "_read_credentials", read)
+
+        fake = FakeSwitcher([make_account(1, active=True), make_account(2)], tmp_path)
+        monkeypatch.setattr(fake, "switch_to", switcher.switch_to)
+        app = make_app(fake)
+        notifications = []
+        monkeypatch.setattr(app, "notify", lambda message, **kwargs: notifications.append(message))
+        async with app.run_test(size=(100, 32)) as pilot:
+            await settle(pilot)
+            app.do_switch("2")
+            for _ in range(20):
+                await pilot.pause(0.02)
+                if not app.busy:
+                    break
+            outputs = notifications + [getattr(app.screen, "_output", "")]
+            assert not app.busy
+            assert read.called
+            assert all(marker not in text for text in outputs), outputs
+            assert any("OSError" in text for text in outputs), outputs
+
     async def test_panel_shows_active_full_and_others_mini(self, tmp_path):
         fake = FakeSwitcher(
             [
@@ -1169,7 +1207,7 @@ class TestDashboard:
         fake = FakeSwitcher(
             [make_account(1, active=True), make_account(2)], tmp_path
         )
-        fake.desktop_notes["2"] = "Its Claude Desktop folder (3 MB) is deleted too."
+        fake.desktop_notes["2"] = authored_message("Its Claude Desktop folder (3 MB) is deleted too.")
         app = make_app(fake)
         seen: list[str] = []
         pushed = app.push_screen
@@ -2077,3 +2115,33 @@ class TestWeeklyTick:
         assert with_weekly["Fable"] == with_weekly["7d"]
         without = ticks(threshold=85.0)
         assert without["5h"] == without["7d"] == without["Fable"] == with_weekly["5h"]
+
+
+def test_tui_diagnostics_discard_unmarked_notification_and_captured_output(tmp_path, monkeypatch):
+    from textual.app import App
+    from claude_swap import printer
+
+    marker = "sk-ant-oat01-synthetic-tui-emission-marker"
+    notifications = []
+    monkeypatch.setattr(App, "notify", lambda self, message, **kwargs: notifications.append(message))
+    app = make_app(FakeSwitcher([make_account(1, active=True)], tmp_path))
+    app.notify(marker)
+    app.notify("Authored status")
+
+    def action():
+        print(marker)
+        printer.warning("Safe action warning")
+
+    result = tui_data.run_action(action)
+    assert marker in result.output
+    assert result.diagnostics == ("Safe action warning",)
+    assert notifications == ["Diagnostic message omitted", "Authored status"]
+
+
+def test_tui_usage_rows_bound_cached_model_names():
+    from claude_swap.tui.widgets import usage_rows
+
+    marker = "sk-ant-oat01-synthetic-tui-model-marker"
+    usage = {"scoped": [{"name": marker, "pct": 71.0}, {"name": "Fable", "pct": 72.0}]}
+    labels = [row[0] for row in usage_rows(usage, now=0)]
+    assert labels == ["<redacted>", "Fable"]

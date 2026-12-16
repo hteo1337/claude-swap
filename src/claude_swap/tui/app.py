@@ -8,16 +8,24 @@ loop never touches file locks, keychain subprocesses, or the network.
 
 from __future__ import annotations
 
+import sys
 import time
 from dataclasses import replace
 from functools import partial
 
+from rich.text import Text
 from textual.app import App, SuspendNotSupported
 from textual.binding import Binding
 from textual.reactive import reactive
 from textual.worker import WorkerState
 
+from claude_swap.diagnostics import (
+    authored_message, diagnostic_choice, diagnostic_id, diagnostic_worker,
+    exception_summary, public_error_message, render_emission, rendered_diagnostic,
+)
+from claude_swap.json_output import public_switch_reason
 from claude_swap import printer
+from claude_swap.identity_format import AccountDisplayText
 from claude_swap.models import AccountSnapshot, AccountsSnapshot, org_tag_shown
 from claude_swap.snapshot_source import account_identity
 from claude_swap.settings import load_settings, load_ui_settings, set_setting
@@ -128,7 +136,7 @@ class CswapApp(App):
         generation = self._next_refresh_generation()
         self._update_refresh_status()
         self.run_worker(
-            partial(self._refresh_blocking, generation, "normal", full, False),
+            diagnostic_worker(partial(self._refresh_blocking, generation, "normal", full, False)),
             thread=True,
             group="refresh-normal",
             exit_on_error=False,
@@ -142,7 +150,7 @@ class CswapApp(App):
         generation = self._next_refresh_generation()
         self._update_refresh_status()
         self.run_worker(
-            partial(self._refresh_blocking, generation, "store", False, True),
+            diagnostic_worker(partial(self._refresh_blocking, generation, "store", False, True)),
             thread=True,
             group="refresh-store",
             exit_on_error=False,
@@ -219,6 +227,12 @@ class CswapApp(App):
         self._store_only = value
         self.request_refresh()
 
+    def notify(self, message, *fields, title="", **kwargs) -> None:
+        caller = sys._getframe(1)
+        safe = render_emission(message, caller.f_code.co_filename, caller.f_lineno, ("notify",), fields)
+        heading = diagnostic_choice(title, "", "Switch", "No switch") or ""
+        super().notify(rendered_diagnostic(safe), title=heading, **kwargs)
+
     def on_worker_state_changed(self, event) -> None:
         if event.state is not WorkerState.ERROR:
             return
@@ -229,19 +243,20 @@ class CswapApp(App):
             else:
                 self._store_refreshing = False
             self._update_refresh_status()
-            msg = str(event.worker.error)
+            msg = public_error_message(event.worker.error)
             if msg != self._last_refresh_error:
                 self._last_refresh_error = msg
-                lane = "store refresh" if event.worker.group == "refresh-store" else "refresh"
+                lane = (authored_message("Store refresh") if event.worker.group == "refresh-store"
+                        else authored_message("Refresh"))
                 self.notify(
-                    f"{lane.capitalize()} failed: {msg}", severity="warning", timeout=6
+                    "{} failed: {}", lane, msg, severity="warning", timeout=6
                 )
         elif event.worker.group == "action":
             self.busy = False
-            self.notify(f"Action failed: {event.worker.error}", severity="error")
+            self.notify("Action failed: {}", public_error_message(event.worker.error), severity="error")
         elif event.worker.group == "engine":
             self.notify(
-                f"Auto-switch engine stopped: {event.worker.error}",
+                "Auto-switch engine stopped: {}", public_error_message(event.worker.error),
                 severity="error",
             )
 
@@ -253,7 +268,7 @@ class CswapApp(App):
             return
         self.busy = True
         self.run_worker(
-            partial(self._action_blocking, label, fn, show_output),
+            diagnostic_worker(partial(self._action_blocking, label, fn, show_output)),
             thread=True,
             group="action",
             exit_on_error=False,
@@ -270,34 +285,46 @@ class CswapApp(App):
         self.busy = False
         self.request_refresh()
         if not result.ok:
-            self.push_screen(OutputModal(f"{label} — failed", result.output))
+            self.push_screen(OutputModal(
+                authored_message("{} — failed", rendered_diagnostic(label, "Action")),
+                rendered_diagnostic(result.output, "Action failed."),
+            ))
             return
         payload = result.payload or {}
         if "switched" in payload:
             if payload.get("switched"):
                 to = payload.get("to") or {}
                 target = to.get("email") or f"account {to.get('number')}"
-                self.notify(f"Switched to {target}", title="Switch")
+                super().notify(AccountDisplayText(f"Switched to {target}"), title="Switch")
             else:
-                reason = str(payload.get("reason") or "no switch performed")
-                self.notify(reason, title="No switch", severity="warning")
+                self.notify("{}", public_switch_reason(payload.get("reason")),
+                            title="No switch", severity="warning")
             return
-        if show_output and result.output.strip():
-            self.push_screen(OutputModal(label, result.output))
-        elif result.first_line:
-            self.notify(result.first_line)
+        if show_output:
+            self.push_screen(OutputModal(
+                rendered_diagnostic(label, "Action"),
+                result.diagnostics or (authored_message("Action completed."),),
+            ))
+        elif result.diagnostics:
+            first = result.diagnostics[0]
+            if type(first) is AccountDisplayText:
+                super().notify(AccountDisplayText(Text.from_ansi(first).plain))
+            else:
+                self.notify("{}", rendered_diagnostic(first))
+        elif result.output.strip():
+            self.notify("Action completed.")
 
     # -- account operations ----------------------------------------------------
 
     def do_switch(self, number: str) -> None:
         self._start_action(
-            f"Switch to account {number}",
+            authored_message("Switch to account {}", diagnostic_id(number)),
             partial(self.switcher.switch_to, number, json_output=True),
         )
 
     def action_switch_best(self) -> None:
         self._start_action(
-            "Switch (best)",
+            authored_message("Switch (best)"),
             partial(self.switcher.switch, strategy="best", json_output=True),
         )
 
@@ -311,9 +338,9 @@ class CswapApp(App):
         if acc is None:
             return
         target = not acc.disabled
-        verb = "Disable" if target else "Enable"
+        verb = authored_message("Disable") if target else authored_message("Enable")
         self._start_action(
-            f"{verb} account {number}",
+            authored_message("{} account {}", verb, diagnostic_id(number)),
             partial(self.switcher.set_account_disabled, number, target),
         )
 
@@ -321,9 +348,11 @@ class CswapApp(App):
         desktop_note = self.switcher.desktop_removal_note(number)
         self.push_screen(
             ConfirmModal(
-                f"Remove account {number} ({email})?\n\n"
-                "Its stored credentials and config backup are deleted."
-                + (f"\n\n{desktop_note}" if desktop_note else ""),
+                AccountDisplayText(
+                    f"Remove account {number} ({email})?\n\n"
+                    "Its stored credentials and config backup are deleted."
+                    + (f"\n\n{rendered_diagnostic(desktop_note)}" if desktop_note else "")
+                ),
                 title="Remove account",
                 yes_label="Remove",
             ),
@@ -333,7 +362,7 @@ class CswapApp(App):
     def _on_remove_confirm(self, number: str, confirmed: bool | None) -> None:
         if confirmed:
             self._start_action(
-                f"Remove account {number}",
+                authored_message("Remove account {}", diagnostic_id(number)),
                 partial(self.switcher.remove_account, number, assume_yes=True),
             )
 
@@ -352,7 +381,7 @@ class CswapApp(App):
     def _on_add_confirm(self, confirmed: bool | None) -> None:
         if confirmed:
             self._start_action(
-                "Add current login",
+                authored_message("Add current login"),
                 partial(self.switcher.add_account),
                 show_output=True,
             )
@@ -393,7 +422,7 @@ class CswapApp(App):
                 severity="warning",
             )
             return
-        self._action_done("Sign in to another account", result, True)
+        self._action_done(authored_message("Sign in to another account"), result, True)
 
     def action_add_token(self) -> None:
         self.push_screen(AddTokenModal(), self._on_token_form)
@@ -403,7 +432,7 @@ class CswapApp(App):
             return
         run = partial(
             self._start_action,
-            "Add account from token",
+            authored_message("Add account from token"),
             partial(
                 self.switcher.add_account_from_token,
                 token=form.token,
@@ -417,7 +446,7 @@ class CswapApp(App):
         if occupant is not None:
             self.push_screen(
                 ConfirmModal(
-                    f"Slot {form.slot} is occupied by {occupant}. Overwrite?",
+                    AccountDisplayText(f"Slot {form.slot} is occupied by {occupant}. Overwrite?"),
                     title="Overwrite slot",
                     yes_label="Overwrite",
                 ),
@@ -475,10 +504,10 @@ class CswapApp(App):
         try:
             set_setting(self.switcher.backup_dir, "ui.theme", name)
         except Exception as exc:  # persistence is best-effort; never crash the UI
-            self.notify(f"Could not save theme: {exc}", severity="warning")
+            self.notify("Could not save theme: {}", exception_summary(exc), severity="warning")
 
     def action_toggle_theme(self) -> None:
         order = ("dark", "light", "auto")
         nxt = order[(order.index(self._theme_name) + 1) % len(order)]
         self.apply_theme(nxt)
-        self.notify(f"Theme: {nxt}")
+        self.notify("Theme: {}", diagnostic_choice(nxt, "dark", "light", "auto"))

@@ -73,6 +73,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn
 
+from claude_swap.diagnostics import authored_message, diagnostic_id, diagnostic_labels, exception_summary
 from claude_swap import macos_keychain, spawn
 from claude_swap.claude_locks import proper_lockfile
 from claude_swap.exceptions import (
@@ -532,9 +533,13 @@ def read_config_dir_credentials(
             except macos_keychain.KEYCHAIN_ERRORS as e:
                 if strict_keychain:
                     raise CredentialReadError(
-                        f"Keychain entry for profile {config_dir} is unreadable "
-                        f"(locked or busy) — unlock the keychain and retry: {e}"
-                    ) from e
+                        authored_message(
+                            'Keychain entry for profile {} is unreadable (locked or busy) — '
+                            'unlock the keychain and retry: {}',
+                            config_dir,
+                            exception_summary(e),
+                        )
+                    ) from None
                 break  # best-effort read: the plaintext seed is the next-best truth
             if creds:
                 return creds
@@ -820,7 +825,7 @@ class SessionManager:
         claude_bin = shutil.which("claude")
         if not claude_bin:
             raise SessionError(
-                "'claude' was not found on PATH. Install Claude Code first."
+                authored_message("'claude' was not found on PATH. Install Claude Code first.")
             )
         # Resolved here for the fast path below, which never reaches
         # setup_session. setup_session is then handed the request, not the
@@ -874,12 +879,14 @@ class SessionManager:
         if current is not None and current == (email, org_uuid) and not signed_out:
             if require_session:
                 raise SessionError(
-                    f"Account-{account_num} ({email}) is the active default "
-                    "login, so this launch would run plain claude on the "
-                    "default login rather than in a session profile (a "
-                    "second copy of the active credential would drift). "
-                    "Switch the default login to another account first, "
-                    "or run `claude` directly."
+                    authored_message(
+                        'Account-{} ({}) is the active default login, so this launch would run '
+                        'plain claude on the default login rather than in a session profile (a '
+                        'second copy of the active credential would drift). Switch the default '
+                        'login to another account first, or run `claude` directly.',
+                        diagnostic_id(account_num),
+                        diagnostic_id(email, email=True),
+                    )
                 )
             print(
                 dimmed(
@@ -897,23 +904,19 @@ class SessionManager:
             self._exec(claude_bin, claude_args, env=env)
         if config_dir_preset:
             warning(
-                f"CLAUDE_CONFIG_DIR is already set ({config_dir_preset}); "
-                "overriding it for this launch."
+                'CLAUDE_CONFIG_DIR is already set ({}); overriding it for this launch.', Path(config_dir_preset)
             )
 
         scrubbed = [v for v in AUTH_OVERRIDE_ENV_VARS if os.environ.get(v)]
         if scrubbed:
             warning(
-                f"Ignoring {', '.join(scrubbed)} for this session — it would "
-                f"override the selected account inside Claude Code."
+                'Ignoring {} for this session — it would override the selected account inside Claude Code.', diagnostic_labels(scrubbed, AUTH_OVERRIDE_ENV_VARS)
             )
         # Defined, not truthy: an empty value selects the default login's
         # store.
         if CREDENTIAL_STORE_ENV_VAR in os.environ:
             warning(
-                f"Ignoring {CREDENTIAL_STORE_ENV_VAR} for this session: it "
-                "would make Claude Code read its login from another "
-                "credential store than the selected account's profile."
+                "Ignoring CLAUDE_SECURESTORAGE_CONFIG_DIR for this session: it would make Claude Code read its login from another credential store than the selected account's profile."
             )
 
         session_dir, account_num, email = self.setup_session(
@@ -1078,7 +1081,7 @@ class SessionManager:
         claude_bin = shutil.which("claude")
         if not claude_bin:
             raise SessionError(
-                "'claude' was not found on PATH. Install Claude Code first."
+                authored_message("'claude' was not found on PATH. Install Claude Code first.")
             )
         self._exec(claude_bin, claude_args, env=dict(os.environ))
 
@@ -1109,21 +1112,29 @@ class SessionManager:
         """
         if self.switcher._account_kind(account_num) == "api_key":
             raise SessionError(
-                f"Account-{account_num} ({email}) is an API-key account; "
-                "'cswap run' (session mode) does not support API-key accounts yet. "
-                "Use 'cswap --switch-to' to make it your default login instead."
+                authored_message(
+                    "Account-{} ({}) is an API-key account; 'cswap run' (session mode) does not "
+                    "support API-key accounts yet. Use 'cswap --switch-to' to make it your "
+                    'default login instead.',
+                    diagnostic_id(account_num),
+                    diagnostic_id(email, email=True),
+                )
             )
 
     @staticmethod
     def _account_changed_error(identifier: str, email: str) -> SessionError:
         """The refusal to launch another account than the launch settled on."""
-        where = f"slot {identifier}" if identifier.isdigit() else f"'{identifier}'"
+        where = (authored_message("slot {}", diagnostic_id(identifier))
+                 if identifier.isdigit() else authored_message("the supplied identifier"))
         return SessionError(
-            f"The account this launch settled on ({email}) is not what "
-            f"{where} names now. The accounts changed while the launch was "
-            "being prepared, for example by `cswap swap` or `cswap move` in "
-            "another terminal. Nothing was launched. Check `cswap list`, "
-            "then run the command again."
+            authored_message(
+                'The account this launch settled on ({}) is not what {} names now. The accounts '
+                'changed while the launch was being prepared, for example by `cswap swap` or '
+                '`cswap move` in another terminal. Nothing was launched. Check `cswap list`, then'
+                ' run the command again.',
+                diagnostic_id(email, email=True),
+                where,
+            )
         )
 
     def _resolve_expecting(
@@ -1258,18 +1269,23 @@ class SessionManager:
                 # credentials is correct because nothing was spent.
                 if outcome.stashed:
                     raise SessionError(
-                        f"Account-{account_num}'s refreshed credential could "
-                        f"not be stored, so the backup still holds a spent "
-                        f"grant. The successor is stashed — please retry, and "
-                        f"the next run adopts it automatically."
+                        authored_message(
+                            "Account-{}'s refreshed credential could not be stored, so the backup"
+                            ' still holds a spent grant. The successor is stashed — please retry,'
+                            ' and the next run adopts it automatically.',
+                            diagnostic_id(account_num),
+                        )
                     )
                 raise SessionError(
-                    f"Account-{account_num}'s refreshed credential could "
-                    f"neither be stored nor stashed, so the backup holds a "
-                    f"spent grant and the successor is gone. Fix the storage "
-                    f"failure first; retrying before that spends nothing but "
-                    f"earns a strike. If the slot strikes, log in again and "
-                    f"re-add it: cswap --add-account --slot {account_num}"
+                    authored_message(
+                        "Account-{}'s refreshed credential could neither be stored nor stashed, "
+                        'so the backup holds a spent grant and the successor is gone. Fix the '
+                        'storage failure first; retrying before that spends nothing but earns a '
+                        'strike. If the slot strikes, log in again and re-add it: cswap '
+                        '--add-account --slot {}',
+                        diagnostic_id(account_num),
+                        diagnostic_id(account_num),
+                    )
                 )
             if outcome.error == "live-login":
                 # The gate declined because the live login holds this same
@@ -1279,8 +1295,7 @@ class SessionManager:
                 raise self._live_login_error(account_num)
             if outcome.error is not None:
                 warning(
-                    f"Could not refresh the token for Account-{account_num}; "
-                    "continuing with the stored credentials."
+                    'Could not refresh the token for Account-{}; continuing with the stored credentials.', diagnostic_id(account_num)
                 )
 
         with FileLock(self.switcher.lock_file, timeout=_BOOTSTRAP_LOCK_TIMEOUT):
@@ -1345,17 +1360,24 @@ class SessionManager:
                 verdict = "valid"
             if verdict in ("unknown", "unreachable"):
                 raise SessionError(
-                    f"Session profile for Account-{account_num} ({email}) could "
-                    f"not be verified: `claude auth status` did not run or did "
-                    f"not answer. The profile is left in place — check that "
-                    f"`claude` is on PATH, then retry."
+                    authored_message(
+                        'Session profile for Account-{} ({}) could not be verified: `claude auth '
+                        'status` did not run or did not answer. The profile is left in place — '
+                        'check that `claude` is on PATH, then retry.',
+                        diagnostic_id(account_num),
+                        diagnostic_id(email, email=True),
+                    )
                 )
             if verdict != "valid":
                 self._cleanup_failed_session(session_dir)
                 raise SessionError(
-                    f"Session profile for Account-{account_num} ({email}) failed "
-                    f"validation. Log in with that account and re-add it: "
-                    f"cswap --add-account --slot {account_num}"
+                    authored_message(
+                        'Session profile for Account-{} ({}) failed validation. Log in with that '
+                        'account and re-add it: cswap --add-account --slot {}',
+                        diagnostic_id(account_num),
+                        diagnostic_id(email, email=True),
+                        diagnostic_id(account_num),
+                    )
                 )
         # Lock released here, before any exec.
 
@@ -1411,13 +1433,20 @@ class SessionManager:
                 # Third copy of the switch path's message; same reason not to
                 # send the user to a re-add over a locked Keychain.
                 raise SessionError(
-                    f"Account-{account_num}'s backup is in the macOS Keychain "
-                    f"but it is unreadable right now (locked or no GUI "
-                    f"session). Retry from a GUI terminal; do not re-add."
+                    authored_message(
+                        "Account-{}'s backup is in the macOS Keychain but it is unreadable right "
+                        'now (locked or no GUI session). Retry from a GUI terminal; do not '
+                        're-add.',
+                        diagnostic_id(account_num),
+                    )
                 )
             raise SessionError(
-                f"Account-{account_num} has no stored credentials. "
-                f"Re-add with: cswap --add-account --slot {account_num}"
+                authored_message(
+                    'Account-{} has no stored credentials. Re-add with: cswap --add-account '
+                    '--slot {}',
+                    diagnostic_id(account_num),
+                    diagnostic_id(account_num),
+                )
             )
 
         # The pre-lock refresh (see run(): the consume gate must not run
@@ -1433,8 +1462,12 @@ class SessionManager:
         oauth_account = config_data.get("oauthAccount")
         if not oauth_account:
             raise SessionError(
-                f"Account-{account_num} has no stored config backup. "
-                f"Re-add with: cswap --add-account --slot {account_num}"
+                authored_message(
+                    'Account-{} has no stored config backup. Re-add with: cswap --add-account '
+                    '--slot {}',
+                    diagnostic_id(account_num),
+                    diagnostic_id(account_num),
+                )
             )
 
         session_dir.mkdir(parents=True, exist_ok=True)
@@ -1461,7 +1494,7 @@ class SessionManager:
         atomic_write_text(config_path, json.dumps(existing, indent=2))
 
         self._logger.info(
-            f"Bootstrapped session profile for account {account_num} at {session_dir}"
+            'Bootstrapped session profile for account %s at %s', diagnostic_id(account_num), session_dir
         )
 
     @staticmethod
@@ -1469,10 +1502,13 @@ class SessionManager:
         """The refusal to copy the live login into a session profile: two
         Claude Codes on one refresh token invalidate each other."""
         return SessionError(
-            f"Account-{account_num}'s stored login is the live login right "
-            f"now, so a session would be a second copy of the same login. "
-            f"Run 'cswap --switch-to {account_num}' so cswap treats it as the "
-            f"active account, then start claude normally."
+            authored_message(
+                "Account-{}'s stored login is the live login right now, so a session would be a "
+                "second copy of the same login. Run 'cswap --switch-to {}' so cswap treats it as "
+                'the active account, then start claude normally.',
+                diagnostic_id(account_num),
+                diagnostic_id(account_num),
+            )
         )
 
     @staticmethod
@@ -1760,12 +1796,11 @@ class SessionManager:
                         # target the volume will not link to, say). The copy
                         # of old, refreshed on every launch, beats nothing.
                         self._logger.warning(
-                            f"Could not link {name} into the session ({e}); "
-                            "copying it instead."
+                            'Could not link %s into the session (%s); copying it instead.', name, exception_summary(e)
                         )
                         self._copy_item(src, dest)
             except OSError as e:
-                self._logger.warning(f"Failed to share {name} into session: {e}")
+                self._logger.warning('Failed to share %s into session: %s', name, exception_summary(e))
                 continue
             new_managed.append(name)
 
@@ -1808,12 +1843,11 @@ class SessionManager:
                     if is_link(staged):
                         remove_link(staged)
                         self._logger.info(
-                            f"Removed the staging link an interrupted launch "
-                            f"left at {staged}"
+                            'Removed the staging link an interrupted launch left at %s', staged
                         )
         except (LockError, OSError) as e:
             self._logger.warning(
-                f"Could not clear a staging link in {session_dir}: {e}"
+                'Could not clear a staging link in %s: %s', session_dir, exception_summary(e)
             )
 
     def _can_link(self, name: str, session_dir: Path, source_root: Path) -> bool:
@@ -1863,8 +1897,7 @@ class SessionManager:
         gets every item.
         """
         self._logger.warning(
-            f"share-history: {name} cannot be linked in this profile "
-            "(Windows without a symlink privilege); the account keeps its own."
+            'share-history: %s cannot be linked in this profile (Windows without a symlink privilege); the account keeps its own.', name
         )
         if self._unlinkable_reported:
             return
@@ -1873,9 +1906,9 @@ class SessionManager:
             self._share_history_asked
             or explicit_share_history(self.switcher.backup_dir) is True
         )
-        line = f"share-history: {name} stays per-account on this Windows machine."
+        line = authored_message("share-history: {} stays per-account on this Windows machine.", Path(name))
         if asked:
-            warning(line)
+            warning('{}', line)
         else:
             print(dimmed(line))
         if name in _DIR_ITEMS:
@@ -1935,7 +1968,7 @@ class SessionManager:
             return  # bootstrap/validation owns a missing config
         if config_path.is_symlink() or not config_path.is_file():
             self._logger.warning(
-                f"Not syncing MCP servers: {config_path} is not a regular file."
+                'Not syncing MCP servers: %s is not a regular file.', config_path
             )
             return
 
@@ -1945,8 +1978,7 @@ class SessionManager:
         target = existing.get(MCP_KEY, {})
         if not isinstance(target, dict):
             self._logger.warning(
-                f"Not syncing MCP servers: the profile's {MCP_KEY} is not "
-                "an object."
+                "Not syncing MCP servers: the profile's %s is not an object.", MCP_KEY
             )
             return
         if target == source and (not share or marker.exists()):
@@ -1994,7 +2026,7 @@ class SessionManager:
                 try:
                     atomic_write_json(config_path, existing)
                 except OSError as e:
-                    self._logger.warning(f"Could not sync MCP servers: {e}")
+                    self._logger.warning('Could not sync MCP servers: %s', exception_summary(e))
                     return
                 if share:
                     # Only after a successful write: an unadopted profile
@@ -2005,7 +2037,7 @@ class SessionManager:
             # OSError covers lock-machinery failures (mkdir on a read-only
             # or full filesystem); everything inside handles its own.
             self._logger.warning(
-                f"Could not sync MCP servers ({e}) — skipping this launch."
+                'Could not sync MCP servers (%s) — skipping this launch.', exception_summary(e)
             )
 
     @staticmethod
@@ -2040,7 +2072,7 @@ class SessionManager:
         try:
             marker.touch()
         except OSError as e:
-            self._logger.warning(f"Could not write {marker.name}: {e}")
+            self._logger.warning('Could not write %s: %s', marker.name, exception_summary(e))
 
     def _stash_displaced_mcp(self, session_dir: Path, displaced: dict) -> bool:
         """Save definitions the first mirror would displace; False aborts it.
@@ -2056,8 +2088,7 @@ class SessionManager:
             if self._is_valid_stash(stash):
                 return True
             self._logger.warning(
-                f"{stash.name} exists but is not a valid stash; leaving "
-                "the profile's MCP servers in place."
+                "%s exists but is not a valid stash; leaving the profile's MCP servers in place.", stash.name
             )
             return False
         try:
@@ -2066,8 +2097,7 @@ class SessionManager:
             )
         except OSError as e:
             self._logger.warning(
-                f"Could not stash the profile's MCP servers ({e}); "
-                "leaving them in place."
+                "Could not stash the profile's MCP servers (%s); leaving them in place.", exception_summary(e)
             )
             return False
         print(
@@ -2138,7 +2168,7 @@ class SessionManager:
                 # ~/.claude, say). No lock means no safe merge, and a history
                 # problem must not cost the launch.
                 self._logger.warning(
-                    f"Could not lock {src.parent} to merge {dest.name}: {e}"
+                    'Could not lock %s to merge %s: %s', src.parent, dest.name, exception_summary(e)
                 )
                 print(
                     dimmed(
@@ -2165,7 +2195,7 @@ class SessionManager:
             else:
                 _mkdir_private(src)
         except OSError as e:
-            self._logger.warning(f"Could not create {src}: {e}")
+            self._logger.warning('Could not create %s: %s', src, exception_summary(e))
             return False
         return True
 
@@ -2224,7 +2254,7 @@ class SessionManager:
                 raise OSError(f"{staged} exists and is not a link")
             self._make_link(link_target, staged)
         except OSError as e:
-            self._logger.warning(f"Could not link {dest.name} into the session: {e}")
+            self._logger.warning('Could not link %s into the session: %s', dest.name, exception_summary(e))
             print(
                 dimmed(
                     f"Not sharing {dest.name}: it could not be linked here "
@@ -2240,7 +2270,7 @@ class SessionManager:
             # stray byte in ~/.claude/history.jsonl would strand every
             # account that has not migrated yet.
             self._discard_staged_link(staged)
-            self._logger.warning(f"Could not merge {dest.name} into {src}: {e}")
+            self._logger.warning('Could not merge %s into %s: %s', dest.name, src, exception_summary(e))
             print(
                 dimmed(
                     f"Not sharing {dest.name}: merging the profile's "
@@ -2263,8 +2293,7 @@ class SessionManager:
             except OSError as e:
                 self._discard_staged_link(staged)
                 self._logger.warning(
-                    f"Failed to share {dest.name} into session: {rename_error}; "
-                    f"then {e}"
+                    'Failed to share %s into session: %s; then %s', dest.name, exception_summary(rename_error), exception_summary(e)
                 )
                 print(
                     dimmed(
@@ -2288,7 +2317,7 @@ class SessionManager:
         try:
             remove_link(staged)
         except OSError as e:
-            self._logger.warning(f"Could not remove {staged}: {e}")
+            self._logger.warning('Could not remove %s: %s', staged, exception_summary(e))
 
     def _report_deferral(
         self, session_dir: Path, dest: Path, lock_busy: bool = False
@@ -2320,12 +2349,12 @@ class SessionManager:
                 else "a session record could not be read"
             )
         self._logger.warning(
-            f"History migration of {dest.name} deferred for {account}: {why}"
+            'History migration of %s deferred for %s: %s', dest.name, account, why
         )
         if self._deferral_reported:
             return
         self._deferral_reported = True
-        warning(f"share-history: {account} keeps its own {dest.name} for now.")
+        warning('share-history: {} keeps its own {} for now.', account, dest.name)
         retry = self._sharing_relaunch_command(slot)
         if lock_busy:
             # Nothing to close; the only useful action is to retry once the
@@ -2431,7 +2460,7 @@ class SessionManager:
             )
         )
         self._logger.warning(
-            f"History merge kept {quarantined} conflicting {noun} in {run_dir}"
+            'History merge kept %s conflicting %s in %s', quarantined, noun, run_dir
         )
 
     def _shared_side_sessions(self, shared_root: Path) -> tuple[set[str], bool]:
@@ -2517,7 +2546,7 @@ class SessionManager:
                     break
                 counter += 1
         shutil.move(str(path), str(dest))
-        self._logger.info(f"Quarantined colliding history file to {dest}")
+        self._logger.info('Quarantined colliding history file to %s', dest)
         return dest
 
     def _merge_history_into_source(

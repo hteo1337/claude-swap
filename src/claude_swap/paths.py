@@ -25,15 +25,29 @@ References:
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import stat
 from pathlib import Path
 
+from claude_swap.diagnostics import authored_message, diagnostic_id, exception_summary
 from claude_swap.exceptions import MigrationError
 from claude_swap.models import Platform
 
 LEGACY_BACKUP_DIRNAME = ".claude-swap-backup"
+
+
+def account_backup_filename(prefix: str, slot: str, email: str, suffix: str) -> str:
+    """Keep existing names when representable and encode unsupported components."""
+    name = f"{prefix}-{slot}-{email}{suffix}"
+    encoded = name.encode("utf-8", errors="surrogatepass")
+    if len(encoded) <= 255 and "\0" not in name and "/" not in name:
+        if os.name != "nt" or not any(ch in '<>:"\\|?*' or ord(ch) < 32 for ch in name):
+            return name
+    # A separate prefix keeps the encoded form distinct from raw slot filenames.
+    digest = hashlib.sha256(email.encode("utf-8", errors="surrogatepass")).hexdigest()
+    return f"{prefix}-encoded-{slot}-{digest}{suffix}"
 
 
 def get_claude_config_home() -> Path:
@@ -237,9 +251,13 @@ def migrate_legacy_backup_dir(target: Path) -> bool:
         elif target.exists():
             if _target_has_meaningful_data(target):
                 raise MigrationError(
-                    f"Both legacy ({legacy}) and new ({target}) backup paths exist. "
-                    f"Refusing to merge or overwrite — inspect both and remove the "
-                    f"stale one manually before re-running."
+                    authored_message(
+                        'Both legacy ({}) and new ({}) backup paths exist. Refusing to merge or '
+                        'overwrite — inspect both and remove the stale one manually before '
+                        're-running.',
+                        legacy,
+                        diagnostic_id(target),
+                    )
                 )
             _wipe_throwaway_artifacts(target)
 
@@ -249,7 +267,7 @@ def migrate_legacy_backup_dir(target: Path) -> bool:
         flag.unlink()
     except OSError as exc:
         raise MigrationError(
-            f"Migration of {legacy} → {target} failed: {exc}"
-        ) from exc
+            authored_message('Migration of {} → {} failed: {}', legacy, diagnostic_id(target), exception_summary(exc))
+        ) from None
 
     return True

@@ -2832,8 +2832,7 @@ class TestRunLoop:
             for message in (r.getMessage() for r in caplog.records)
             if message.startswith("settings.json:")
         ] == [
-            "settings.json: 'autoswitch.hysteresisPCT' is not a key this version "
-            "reads, so it has no effect; did you mean autoswitch.hysteresisPct?"
+            "settings.json: An unknown key has no effect; did you mean autoswitch.hysteresisPct?"
         ]
 
     def test_loop_survives_raising_tick(self, harness):
@@ -3490,7 +3489,8 @@ class TestModelAwareSwitch:
         assert unscoped > poll_policy.MIN_INTERVAL_S  # plain decay
 
     def test_unmatched_model_name_warns_once(self, temp_home):
-        h = self._seed(temp_home, model="Fabel")  # deliberate typo
+        marker = "sk-ant-oat01-synthetic-model-marker"
+        h = self._seed(temp_home, model=marker)
         usage = {
             "1": _model_usage(5, 10),
             "2": _model_usage(5, 10),
@@ -3499,7 +3499,9 @@ class TestModelAwareSwitch:
         h.tick_with_usage(usage)
         warnings = [e for e in h.events if isinstance(e, ConfigWarningEvent)]
         assert len(warnings) == 1
-        assert "Fabel" in warnings[0].message
+        assert "1 configured model" in warnings[0].human()
+        assert marker not in warnings[0].human()
+        assert marker not in warnings[0].to_json()["message"]
         assert warnings[0].to_json()["event"] == "config-warning"
         h.tick_with_usage(usage)
         warnings = [e for e in h.events if isinstance(e, ConfigWarningEvent)]
@@ -8031,3 +8033,17 @@ class TestHeaderProbeReadings:
         })
         assert outcome is TickOutcome.SWITCHED
         assert h.active_number() == 3
+
+
+def test_auto_event_keeps_model_data_and_bounds_diagnostics():
+    marker = "sk-ant-oat01-synthetic-json-event-marker"
+    event = PollEvent(
+        active={"number": 2, "email": "alice@example.com"},
+        headroom={"2": 18}, threshold=90, windows={"2": {marker: 82}},
+    )
+    assert event.to_json()["windowsPct"] == {"2": {marker: 82}}
+    assert marker not in event.human()
+    assert "alice@example.com" in event.human()
+    diagnostic = NoSwitchEvent(reason="cooldown", detail=marker)
+    assert marker not in str(diagnostic.to_json())
+    assert marker not in diagnostic.human()

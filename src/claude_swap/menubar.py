@@ -30,9 +30,16 @@ from datetime import datetime
 from pathlib import Path
 from typing import ClassVar
 
+from claude_swap.identity_format import AccountDisplayText
+from claude_swap.diagnostics import (
+    authored_message, diagnostic_choice, diagnostic_data, diagnostic_id, exception_summary,
+    public_error_message, render_emission, rendered_diagnostic,
+)
 from claude_swap import launch_agent, oauth, pace
 from claude_swap.exceptions import ClaudeSwitchError, CredentialReadError
 from claude_swap.fsutil import atomic_write_text
+from claude_swap.identity_format import SLOT_PATTERN
+from claude_swap.json_output import public_model_name
 from claude_swap.printer import warning
 from claude_swap.switcher import SENTINEL_NOTES, USAGE_RELOGIN_REQUIRED, sentinel_note
 
@@ -87,7 +94,7 @@ def ensure_notification_identity(
             os.replace(tmp, path)
     except (OSError, plistlib.InvalidFileException, ValueError) as exc:
         logging.getLogger("claude-swap").warning(
-            "Could not prepare menu-bar notification identity: %s", exc
+            "Could not prepare menu-bar notification identity: %s", exception_summary(exc)
         )
         return None
     return path
@@ -245,7 +252,8 @@ class EngineStoppedEvent:
     error: str | None = None
 
     def human(self) -> str:
-        return self.error or "the engine loop ended on its own"
+        return (public_error_message(self.error) if self.error is not None
+                else authored_message("the engine loop ended on its own"))
 
 
 def engine_exit_applies(current, stopped) -> bool:
@@ -337,7 +345,7 @@ def _set_tooltip(item, text: str) -> None:
     """Attach ``text`` as the row's hover tooltip; NSMenuItem carries one natively."""
     ns_item = getattr(item, "_menuitem", None)
     if ns_item is not None and hasattr(ns_item, "setToolTip_"):
-        ns_item.setToolTip_(text)
+        ns_item.setToolTip_(diagnostic_data(text, limit=512))
 
 
 def usage_summary(
@@ -350,7 +358,7 @@ def usage_summary(
     window that's meaningfully ahead of pace (issue #125), never the 5h one.
     """
     if isinstance(usage, str):
-        return menu_note(usage)
+        return menu_note(diagnostic_data(usage, limit=512))
     if usage is None:
         return "usage unavailable"
     if now is None:
@@ -387,11 +395,11 @@ def usage_summary(
     for window in usage.get("scoped") or []:
         if oauth.window_reset_passed(window, now):
             if window.get("name"):
-                parts.append(f"{window['name']} ?")  # as the 5h/7d rows above
+                parts.append(f"{public_model_name(window['name'])} ?")  # as the 5h/7d rows above
             continue
         pace_result = pace.compute_pace(window, fetched_at=fetched_at)
         if isinstance(window, dict) and isinstance(window.get("pct"), (int, float)) and window.get("name"):
-            seg = f"{window['name']} {window['pct']:.0f}%"
+            seg = f"{public_model_name(window['name'])} {window['pct']:.0f}%"
             if window["pct"] >= 100:
                 seg += " (!)"  # maxed model — the usual reason to switch
             elif pace_result and pace_result.ahead:
@@ -457,7 +465,7 @@ def _scoped_weekly_stand_in(usage: dict, now: float) -> str | None:
         return None
     window = max(scoped, key=lambda w: (not oauth.window_reset_passed(w, now), w["pct"]))
     figure = _title_figure(window, now)
-    return f"{window['name']} {figure}" if figure is not None else None
+    return f"{public_model_name(window['name'])} {figure}" if figure is not None else None
 
 
 def format_title(
@@ -500,7 +508,7 @@ def format_title(
         for window in windows.get("scoped") or []:
             figure = _title_figure(window, now)
             if figure is not None and window.get("name"):
-                segments.append(f"{window['name']} {figure}")
+                segments.append(f"{public_model_name(window['name'])} {figure}")
     if not segments:
         return icon
     return f"{icon} " + " · ".join(segments)
@@ -519,15 +527,23 @@ def format_usage_log(email: str, usage: dict | str | None) -> str | None:
         pct = _window_pct(usage, key)
         if pct is None:
             continue
-        window = usage.get(key)  # a dict — _window_pct found a numeric pct in it
+        window = usage.get(key)
         clock = window.get("clock") if isinstance(window, dict) else None
-        seg = f"{label} {pct:.0f}%"
-        if clock:
-            seg += f" (resets {clock})"
-        parts.append(seg)
+        segment = authored_message("{} {:.0f}%", diagnostic_choice(label, "5h", "7d"), pct)
+        if type(clock) is str and len(clock) <= 24:
+            for fmt in ("%H:%M", "%b %d %H:%M", "%b %d"):
+                try:
+                    datetime.strptime("2000 " + clock, "%Y " + fmt)
+                except ValueError:
+                    continue
+                segment = authored_message("{} (resets {})", segment, diagnostic_choice(clock, clock))
+                break
+        parts.append(segment)
     if not parts:
         return None
-    return f"usage {email}: " + " · ".join(parts)
+    if len(parts) == 1:
+        return authored_message("usage {}: {}", diagnostic_id(email, email=True), parts[0])
+    return authored_message("usage {}: {} · {}", diagnostic_id(email, email=True), *parts)
 
 
 def _usage_log_key(usage: dict | str | None) -> tuple[float | None, float | None]:
@@ -539,7 +555,10 @@ def _usage_log_key(usage: dict | str | None) -> tuple[float | None, float | None
     return (_window_pct(usage, "five_hour"), _window_pct(usage, "seven_day"))
 
 
-_SWITCH_LOG_RE = re.compile(r"Switched from account (\d+) to (\d+)")
+_SWITCH_LOG_RE = re.compile(
+    r"(?P<stamp>[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2},[0-9]{3})"
+    rf" - INFO - Switched from account (?P<old>{SLOT_PATTERN}) to (?P<new>{SLOT_PATTERN})"
+)
 
 
 def should_surface_engine_error(event, surfaced: dict, now: float) -> bool:
@@ -573,11 +592,14 @@ def parse_switch_history(log_text: str, limit: int = SWITCH_HISTORY_LIMIT) -> li
     """
     out: list[str] = []
     for line in log_text.splitlines():
-        m = _SWITCH_LOG_RE.search(line)
-        if not m:
+        match = _SWITCH_LOG_RE.fullmatch(line)
+        if match is None:
             continue
-        stamp = line.split(" - ", 1)[0].strip()[:16]  # "YYYY-MM-DD HH:MM"
-        out.append(f"{m.group(1)} → {m.group(2)}   {stamp}")
+        try:
+            stamp = datetime.strptime(match["stamp"], "%Y-%m-%d %H:%M:%S,%f")
+        except ValueError:
+            continue
+        out.append(f"{match['old']} → {match['new']}   {stamp:%Y-%m-%d %H:%M}")
     return out[-limit:][::-1]
 
 
@@ -722,25 +744,25 @@ def framework_build_warning(
         install_method = _detect_install_method()
 
     if install_method == "uv":
-        remedy = (
+        remedy = authored_message(
             "  uv tool install --managed-python --force 'claude-swap[menubar]'"
         )
     elif install_method == "pipx":
-        remedy = (
+        remedy = authored_message(
             "  Reinstall against a non-framework interpreter, e.g. one from "
             "`uv python install 3.13`:\n"
             "  pipx install --force --python <that python> 'claude-swap[menubar]'"
         )
     else:
-        remedy = (
+        remedy = authored_message(
             "  Reinstall against a non-framework interpreter "
             "(uv-managed ones are; Homebrew and python.org are not)."
         )
 
-    return (
+    return authored_message(
         "This is a framework build of Python, which on macOS 26 has been "
         "observed not to draw the menu bar icon: the process runs and logs "
-        "nothing, but no status item appears.\n" + remedy
+        "nothing, but no status item appears.\n{}", remedy
     )
 
 
@@ -749,15 +771,36 @@ def run(switcher) -> int:
     try:
         import rumps  # lazy: optional dependency, imported only when launching
         import AppKit  # ships with rumps (pyobjc-framework-Cocoa), never fails alone
-    except ImportError as e:
+    except ImportError:
         # This module is import-safe without rumps by design, so the CLI's
         # guard around ``from claude_swap.menubar import run`` can never see a
         # missing extra — the failure lands here at call time. Raise the
         # error type the CLI already renders cleanly instead of a traceback.
         raise ClaudeSwitchError(
-            "Menu bar mode requires 'rumps'. "
-            "Install with: pip install 'claude-swap[menubar]'"
-        ) from e
+            authored_message(
+                "Menu bar mode requires 'rumps'. "
+                "Install with: pip install 'claude-swap[menubar]'"
+            )
+        ) from None
+
+    def notification(_app: str, title: str, message: str, *fields: object) -> None:
+        caller = sys._getframe(1)
+        safe = render_emission(message, caller.f_code.co_filename, caller.f_lineno,
+                               ("notification",), fields)
+        heading = diagnostic_choice(
+            title, "Auto-switch failed to start", "Auto-switched account",
+            "Account quarantined", "All accounts exhausted", "Configuration warning",
+            "Auto-switch error", "Auto-switch stopped", "Account switched",
+        ) or authored_message("claude-swap")
+        rumps.notification("claude-swap", heading, rendered_diagnostic(safe))
+
+    def alert(*, title: str, message: str, ok: str = "OK", cancel: str | None = None):
+        caller = sys._getframe(1)
+        safe = render_emission(message, caller.f_code.co_filename, caller.f_lineno, ("alert",))
+        heading = diagnostic_choice(title, "claude-swap", "Remove account") or authored_message("claude-swap")
+        accept = diagnostic_choice(ok, "OK", "Remove") or authored_message("OK")
+        return rumps.alert(title=heading, message=rendered_diagnostic(safe), ok=accept,
+                           cancel=diagnostic_choice(cancel, "Cancel"))
 
     from claude_swap import app_bundle
 
@@ -773,15 +816,15 @@ def run(switcher) -> int:
         # `cswap upgrade` can tell an instance of an old build from the
         # installed one. Never worth failing the start over.
         launch_agent.write_worker_stamp(switcher.backup_dir)
-    except OSError:
-        switcher._logger.debug("could not write the menu bar worker stamp", exc_info=True)
+    except OSError as exc:
+        switcher._logger.debug("could not write the menu bar worker stamp (%s)", exception_summary(exc))
     _warn = framework_build_warning()
     if _warn:
         # stderr, not stdout: launchd sends stdout to the .log file where it
         # would sit in a block buffer for the life of the process, and the
         # install output points the user at the .err file anyway. stderr stays
         # line-buffered even when redirected, so it lands immediately.
-        warning(_warn, file=sys.stderr)
+        warning('{}', _warn, file=sys.stderr)
 
     # rumps never sets an activation policy, so under a framework Python the
     # process launches as a regular app and parks a "Python" icon in the Dock
@@ -860,9 +903,9 @@ def run(switcher) -> int:
                         full=full,
                         has_engine=self._engine is not None,
                     )
-                except Exception:
+                except Exception as exc:
                     # Keep the last good snapshot rather than blanking the menu.
-                    self.switcher._logger.debug("menubar snapshot failed", exc_info=True)
+                    self.switcher._logger.debug("menubar snapshot failed (%s)", exception_summary(exc))
                     return
                 self._log_usage(snap)
                 self.snapshot = snap
@@ -889,7 +932,7 @@ def run(switcher) -> int:
                     continue
                 line = format_usage_log(email, last_good)
                 if line:
-                    self.switcher._logger.info(line)
+                    self.switcher._logger.info('%s', line)
                     self._last_usage_log[num] = key
 
         def on_refresh_tick(self, _timer):
@@ -968,9 +1011,9 @@ def run(switcher) -> int:
                     dry_run=False,
                 )
             except Exception as e:  # never let a bad start crash the menu bar
-                self.switcher._logger.warning("auto-switch engine failed to start: %s", e)
-                rumps.notification("claude-swap", "Auto-switch failed to start", str(e))
-                self._engine_failure = str(e)
+                self.switcher._logger.warning("auto-switch engine failed to start: %s", exception_summary(e))
+                notification("claude-swap", "Auto-switch failed to start", exception_summary(e))
+                self._engine_failure = exception_summary(e)
                 self._dirty = True  # the health row picks it up on the next tick
                 return
             self._engine = engine
@@ -984,8 +1027,8 @@ def run(switcher) -> int:
             try:
                 engine.run_loop()
             except Exception as e:
-                error = f"{type(e).__name__}: {e}"
-                self.switcher._logger.debug("auto-switch engine crashed", exc_info=True)
+                error = exception_summary(e)
+                self.switcher._logger.debug("auto-switch engine crashed (%s)", exception_summary(e))
             finally:
                 self._on_engine_event(EngineStoppedEvent(engine, error))
 
@@ -1012,17 +1055,17 @@ def run(switcher) -> int:
                 events, self._engine_events = self._engine_events, []
             for ev in events:
                 if ev.kind == "switch" and not getattr(ev, "dry_run", False):
-                    rumps.notification("claude-swap", "Auto-switched account", ev.human())
+                    rumps.notification("claude-swap", "Auto-switched account", AccountDisplayText(ev.human()))
                     self.refresh_async()  # reflect the switch promptly
                 elif ev.kind == "account-quarantined":
-                    rumps.notification("claude-swap", "Account quarantined", ev.human())
+                    rumps.notification("claude-swap", "Account quarantined", AccountDisplayText(ev.human()))
                 elif ev.kind == "all-exhausted":
-                    rumps.notification("claude-swap", "All accounts exhausted", ev.human())
+                    notification("claude-swap", "All accounts exhausted", rendered_diagnostic(ev.human()))
                 elif ev.kind == "config-warning":
                     # e.g. an autoswitch.model name no account reports — the
                     # engine emits it once per run; dropping it would leave a
                     # menu-bar user with a silently inert filter.
-                    rumps.notification("claude-swap", "Configuration warning", ev.human())
+                    notification("claude-swap", "Configuration warning", rendered_diagnostic(ev.human()))
                 elif ev.kind == "error":
                     # A failed tick. The engine retries by itself, so dropping
                     # this hid a switch that could never succeed; say it once
@@ -1030,8 +1073,8 @@ def run(switcher) -> int:
                     if should_surface_engine_error(
                         ev, self._engine_errors_surfaced, time.monotonic()
                     ):
-                        self.switcher._logger.warning("auto-switch %s", ev.human())
-                        rumps.notification("claude-swap", "Auto-switch error", ev.human())
+                        self.switcher._logger.warning("auto-switch %s", rendered_diagnostic(ev.human()))
+                        notification("claude-swap", "Auto-switch error", rendered_diagnostic(ev.human()))
                 elif ev.kind == "engine-stopped":
                     # The thread behind the hosted engine ended without us
                     # stopping it. Before this the reference stayed set: the
@@ -1039,16 +1082,16 @@ def run(switcher) -> int:
                     # longer fetched, and the menu kept looking enabled.
                     if engine_exit_applies(self._engine, ev.engine):
                         self._engine = None
-                        self._engine_failure = ev.human()
+                        self._engine_failure = rendered_diagnostic(ev.human())
                         self.switcher._logger.warning(
                             "auto-switch stopped (%s); the menu bar keeps showing "
                             "usage but will not switch until it is restarted",
                             self._engine_failure,
                         )
-                        rumps.notification(
+                        notification(
                             "claude-swap",
                             "Auto-switch stopped",
-                            f"{self._engine_failure}. Open the menu to restart it.",
+                            "{}. Open the menu to restart it.", self._engine_failure,
                         )
                         self.rebuild_menu()
                         self.refresh_async()  # display fetching resumes on its own
@@ -1258,11 +1301,11 @@ def run(switcher) -> int:
                 fn()
                 return True
             except ClaudeSwitchError as e:
-                rumps.alert(title="claude-swap", message=str(e))
+                alert(title="claude-swap", message=public_error_message(e))
                 return False
 
         def _notify_switched(self):
-            rumps.notification(
+            notification(
                 "claude-swap",
                 "Account switched",
                 "Switch takes effect within ~30s — restart Claude Code to apply immediately.",
@@ -1285,10 +1328,12 @@ def run(switcher) -> int:
         def _make_remove(self, num):
             def cb(_sender):
                 desktop_note = self.switcher.desktop_removal_note(str(num))
-                if rumps.alert(
+                if alert(
                     title="Remove account",
-                    message=f"Remove account {num}?"
-                    + (f"\n\n{desktop_note}" if desktop_note else ""),
+                    message=authored_message(
+                        "Remove account {}?{}", diagnostic_id(num),
+                        authored_message("\n\n{}", rendered_diagnostic(desktop_note)) if desktop_note else authored_message(""),
+                    ),
                     ok="Remove",
                     cancel="Cancel",
                 ) == 1:  # 1 == OK
@@ -1314,10 +1359,12 @@ def run(switcher) -> int:
                 )
                 subprocess.run(["open", str(script)], check=True)
             except (OSError, subprocess.CalledProcessError) as e:
-                rumps.alert(
+                alert(
                     title="claude-swap",
-                    message=f"Couldn't open a terminal for the sign-in ({e}). "
-                            "Run `cswap login` in a terminal instead.",
+                    message=authored_message(
+                        "Couldn't open a terminal for the sign-in ({}). "
+                        "Run `cswap login` in a terminal instead.", exception_summary(e),
+                    ),
                 )
 
         def on_add_login(self, _sender):
@@ -1359,7 +1406,7 @@ def run(switcher) -> int:
 
         def on_refresh_creds(self, _sender):
             if self.switcher._get_current_account() is None:
-                rumps.alert(title="claude-swap",
+                alert(title="claude-swap",
                             message="No active Claude Code login detected. Log in first.")
                 return
             try:
@@ -1369,7 +1416,7 @@ def run(switcher) -> int:
                 # A launchd agent reads the Keychain like any other process of
                 # the user's session, so relaunching from a Terminal is not a
                 # fix; an earlier version of this alert claimed it was.
-                rumps.alert(
+                alert(
                     title="claude-swap",
                     message="Couldn't read the active credential: the Keychain didn't "
                             "answer (locked, or the security call timed out). Unlock it "
@@ -1378,7 +1425,7 @@ def run(switcher) -> int:
                 )
                 return
             except ClaudeSwitchError as e:
-                rumps.alert(title="claude-swap", message=str(e))
+                alert(title="claude-swap", message=public_error_message(e))
                 return
             self.refresh_async()
 
@@ -1424,8 +1471,8 @@ def run(switcher) -> int:
                     enabled, backup_dir=self.switcher.backup_dir
                 )
             except (ClaudeSwitchError, OSError) as e:
-                rumps.alert(
-                    title="claude-swap", message=f"Couldn't change Start at login: {e}"
+                alert(
+                    title="claude-swap", message=authored_message("Couldn't change Start at login: {}", exception_summary(e))
                 )
                 return
             self.rebuild_menu()
@@ -1450,7 +1497,7 @@ def run(switcher) -> int:
                 try:
                     set_setting(self.switcher.backup_dir, "autoswitch.threshold", str(pct))
                 except Exception as e:
-                    rumps.alert(title="claude-swap", message=f"Couldn't set threshold: {e}")
+                    alert(title="claude-swap", message=authored_message("Couldn't set threshold: {}", exception_summary(e)))
                     return
                 self._restart_engine()  # apply immediately if running
                 self.rebuild_menu()

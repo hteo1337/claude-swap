@@ -100,3 +100,11 @@ class MigrationIncomplete(ClaudeSwitchError):
     """
 
     pass
+
+
+class DesktopError(ClaudeSwitchError):
+    """Claude Desktop operation failed."""
+
+
+class WorkerDiagnosticError(ClaudeSwitchError):
+    """A background UI worker failed with a bounded diagnostic."""

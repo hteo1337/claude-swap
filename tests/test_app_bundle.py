@@ -218,8 +218,9 @@ def test_maybe_reexec_falls_back_when_the_bundle_cannot_be_built(tmp_path: Path,
         reason = app_bundle.maybe_reexec(tmp_path / "data")
 
     assert calls == []
-    assert reason is not None and "disk full" in reason
-    assert "disk full" in capsys.readouterr().err
+    assert reason is not None and "OSError" in reason
+    assert "disk full" not in reason
+    assert "disk full" not in capsys.readouterr().err
 
 
 def test_maybe_reexec_falls_back_when_the_bundled_interpreter_cannot_start(
@@ -229,13 +230,19 @@ def test_maybe_reexec_falls_back_when_the_bundled_interpreter_cannot_start(
     with patch.object(app_bundle, "reexec_reason", return_value=None), patch.object(
         app_bundle, "build", return_value=tmp_path / "python"
     ), patch.object(
-        app_bundle, "interpreter_error", return_value="dyld: libpython3.13.dylib not found"
+        app_bundle.subprocess, "run",
+        return_value=app_bundle.subprocess.CompletedProcess(
+            [], 1, stderr="synthetic interpreter failure marker",
+        ),
     ), patch.object(app_bundle.os, "execv", lambda p, a: calls.append((p, a))):
         reason = app_bundle.maybe_reexec(tmp_path / "data")
 
     assert calls == []
-    assert reason is not None and "libpython3.13" in reason
-    assert "works as before" in capsys.readouterr().err
+    assert reason is not None and "exit status 1" in reason
+    assert "synthetic interpreter failure marker" not in reason
+    stderr = capsys.readouterr().err
+    assert "works as before" in stderr
+    assert "synthetic interpreter failure marker" not in stderr
 
 
 def test_maybe_reexec_falls_back_when_execv_fails(tmp_path: Path, capsys):
@@ -246,8 +253,11 @@ def test_maybe_reexec_falls_back_when_execv_fails(tmp_path: Path, capsys):
     ):
         reason = app_bundle.maybe_reexec(tmp_path / "data")
 
-    assert reason is not None and "Permission denied" in reason
-    assert "works as before" in capsys.readouterr().err
+    assert reason is not None and "OSError" in reason
+    assert "Permission denied" not in reason
+    stderr = capsys.readouterr().err
+    assert "works as before" in stderr
+    assert "Permission denied" not in stderr
 
 
 def test_interpreter_check_runs_with_safe_path(tmp_path: Path):

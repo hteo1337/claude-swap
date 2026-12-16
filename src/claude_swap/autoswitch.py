@@ -52,9 +52,18 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import ClassVar
 
+from claude_swap.diagnostics import (
+    authored_message,
+    diagnostic_choice, diagnostic_id, diagnostic_status, join_diagnostics, rendered_diagnostic,
+    exception_summary,
+    public_error_message,
+)
 from claude_swap import oauth, poll_policy
 from claude_swap.exceptions import ClaudeSwitchError
-from claude_swap.json_output import SCHEMA_VERSION, USAGE_TOKEN_EXPIRED
+from claude_swap.json_output import (
+    SCHEMA_VERSION, USAGE_TOKEN_EXPIRED, bounded_json, public_model_name, public_switch_reason,
+    public_timestamp,
+)
 from claude_swap.lines import BindingWindow, binding_window, line_room, window_line
 from claude_swap.locking import FileLock
 from claude_swap.models import AccountPolicy
@@ -68,6 +77,7 @@ from claude_swap.settings import (
     atomic_write_json,
     log_unrecognized_keys,
     parse_model_names,
+    setting_value_for_display,
 )
 from claude_swap.switcher import ClaudeAccountSwitcher
 from claude_swap.usage_store import (
@@ -93,14 +103,19 @@ _logger = logging.getLogger("claude-swap")
 # message is only ever emitted when NO candidate freshened, so naming the real
 # cause of the only slot that had one beats "(network?)".
 _SYSTEMIC_MESSAGES = {
-    "store-unmirrored": "CLAUDE_SECURESTORAGE_CONFIG_DIR is set — unset it or "
-                        "run cswap from a normal shell",
-    "invalid_client": "cswap's OAuth client was rejected — systemic, not this "
-                      "account",
-    "stash-unreadable": "a stashed successor is unreadable — unlock the "
-                        "keychain or fix the file, then retry; "
-                        "`cswap unclaimed` inspects it",
-    "consume-busy": "another cswap surface holds the slot — retries next pass",
+    "store-unmirrored": authored_message(
+        "CLAUDE_SECURESTORAGE_CONFIG_DIR is set — unset it or run cswap from a normal shell"
+    ),
+    "invalid_client": authored_message(
+        "cswap's OAuth client was rejected — systemic, not this account"
+    ),
+    "stash-unreadable": authored_message(
+        "a stashed successor is unreadable — unlock the keychain or fix the file, "
+        "then retry; `cswap unclaimed` inspects it"
+    ),
+    "consume-busy": authored_message(
+        "another cswap surface holds the slot — retries next pass"
+    ),
 }
 # Insertion order IS the precedence order, so the remedy and its rank cannot
 # drift apart.
@@ -220,7 +235,17 @@ def pct_label(value: float) -> str:
     noise (~15th digit) in computed utilizations (100.0 - headroom).
     Displayed comparisons must format BOTH sides with this helper — mixing
     formatters can render an impossible "85.5556% < 85.555555%"."""
-    return f"{value:.10g}"
+    return authored_message("{:.10g}", value)
+
+
+def setting_threshold_label(key: str, value: float) -> str:
+    displayed = setting_value_for_display(key, value)
+    return f"{pct_label(displayed)}%" if isinstance(displayed, (float, int)) else str(displayed)
+
+
+def setting_interval_label(value: float) -> str:
+    displayed = setting_value_for_display("autoswitch.intervalSeconds", value)
+    return f"{displayed:.0f}s" if isinstance(displayed, (float, int)) else str(displayed)
 
 
 def _below_line_detail(
@@ -232,8 +257,8 @@ def _below_line_detail(
     account-wide form is only for an account with no readable window, which
     a readable headroom rules out."""
     if binding is None:
-        return f"{pct_label(100.0 - active_headroom)}% < {pct_label(threshold)}%"
-    return f"{binding.label} {pct_label(binding.pct)}% < {pct_label(binding.line)}%"
+        return authored_message("{}% < {}%", pct_label(100.0 - active_headroom), pct_label(threshold))
+    return authored_message("{} {}% < {}%", public_model_name(binding.label), pct_label(binding.pct), pct_label(binding.line))
 
 
 # ---------------------------------------------------------------------------
@@ -253,15 +278,15 @@ class AutoSwitchEvent:
         return {}
 
     def to_json(self) -> dict:
-        return {
+        return bounded_json({
             "schemaVersion": SCHEMA_VERSION,
             "event": self.kind,
             "ts": self.ts,
             **self._fields(),
-        }
+        })
 
     def human(self) -> str:  # pragma: no cover - overridden
-        return self.kind
+        return authored_message("Auto-switch event")
 
 
 @dataclass(frozen=True)
@@ -301,47 +326,43 @@ class PollEvent(AutoSwitchEvent):
     def _describe(self, num: str) -> str:
         wins = self.windows.get(num)
         if wins:
-            return " · ".join(f"{name} {pct:.0f}%" for name, pct in wins.items())
+            segments = [
+                authored_message("{} {:.0f}%", public_model_name(name), pct)
+                for name, pct in wins.items()
+            ]
+            return join_diagnostics(segments, separator=" · ")
         h = self.headroom.get(num)
         if h is not None:
-            return f"{100 - h:.0f}%"
+            return authored_message("{:.0f}%", 100 - h)
         err = self.fetch_errors.get(num)
-        return f"? ({err})" if err else "?"
+        return authored_message("? ({})", diagnostic_status(err)) if err else authored_message("?")
 
     def human(self) -> str:
         if self.active is None:
-            return "poll: no active account"
-        num = self.active.get("number")
-        h = self.headroom.get(str(num))
+            return authored_message("poll: no active account")
+        num = str(self.active.get("number"))
+        h = self.headroom.get(num)
         line = self.threshold
-        wins = self.windows.get(str(num))
+        wins = self.windows.get(num)
         if wins:
-            # Name the binding window and quote ITS line: "93% used (switch
-            # at 85%)" reads as a contradiction once the weekly window has a
-            # line of its own, and the bare pct hid which window bound (the
-            # #115 ambiguity). Same rule as the engine's trigger.
             binding = binding_window(
                 ((label, pct, None) for label, pct in wins.items()),
                 self.threshold,
                 self.weekly_threshold,
             )
-            used = f"{binding.label} {binding.pct:.0f}% used"
+            used = authored_message("{} {:.0f}% used", public_model_name(binding.label), binding.pct)
             line = binding.line
         elif h is not None:
-            used = f"{100 - h:.0f}% used"
+            used = authored_message("{:.0f}% used", 100 - h)
         else:
-            err = self.fetch_errors.get(str(num))
-            used = f"usage unknown ({err})" if err else "usage unknown"
+            err = self.fetch_errors.get(num)
+            used = (authored_message("usage unknown ({})", diagnostic_status(err))
+                    if err else authored_message("usage unknown"))
         others = ", ".join(
-            f"#{n}: {self._describe(n)}"
-            for n in self.headroom
-            if n != str(num)
+            f"#{n}: {self._describe(n)}" for n in self.headroom if n != num
         )
         tail = f" | others: {others}" if others else ""
-        return (
-            f"Account-{num} ({self.active.get('email')}): {used} "
-            f"(switch at {pct_label(line)}%){tail}"
-        )
+        return f"Account-{num} ({self.active.get('email')}): {used} (switch at {pct_label(line)}%){tail}"
 
 
 @dataclass(frozen=True)
@@ -365,16 +386,13 @@ class SwitchEvent(AutoSwitchEvent):
         }
 
     def human(self) -> str:
-        src = (
-            f"Account-{self.from_ref.get('number')}" if self.from_ref else "(none)"
-        )
-        dst = (
-            f"Account-{self.to_ref.get('number')} ({self.to_ref.get('email')})"
-            if self.to_ref
-            else "?"
-        )
+        src = f"Account-{self.from_ref.get('number')}" if self.from_ref else "(none)"
+        dst = f"Account-{self.to_ref.get('number')} ({self.to_ref.get('email')})" if self.to_ref else "?"
         prefix = "[dry-run] would switch" if self.dry_run else "Switched"
-        return f"{prefix} {src} -> {dst} ({self.trigger})"
+        trigger = diagnostic_choice(
+            self.trigger, "proactive", "at-limit", "failover", "consume-first", "priority", "active-stale",
+        ) or authored_message("unknown trigger")
+        return f"{prefix} {src} -> {dst} ({trigger})"
 
 
 @dataclass(frozen=True)
@@ -387,7 +405,8 @@ class NoSwitchEvent(AutoSwitchEvent):
         return {"reason": self.reason, "detail": self.detail}
 
     def human(self) -> str:
-        return f"no switch: {self.reason}" + (f" ({self.detail})" if self.detail else "")
+        detail = authored_message(" ({})", rendered_diagnostic(self.detail)) if self.detail else authored_message("")
+        return authored_message("no switch: {}{}", public_switch_reason(self.reason), detail)
 
 
 @dataclass(frozen=True)
@@ -401,10 +420,10 @@ class QuarantineEvent(AutoSwitchEvent):
         return {"number": self.number, "email": self.email, "reason": self.reason}
 
     def human(self) -> str:
+        reason = public_switch_reason(self.reason)
         return (
-            f"Account-{self.number} ({self.email}) quarantined: {self.reason}. "
-            f"Log in with it and run 'cswap --add-account --slot {self.number}' "
-            "to recover."
+            f"Account-{self.number} ({self.email}) quarantined: {reason}. "
+            f"Log in with it and run 'cswap --add-account --slot {self.number}' to recover."
         )
 
 
@@ -419,7 +438,7 @@ class UnquarantineEvent(AutoSwitchEvent):
         return {"number": self.number, "email": self.email, "reason": self.reason}
 
     def human(self) -> str:
-        return f"Account-{self.number} ({self.email}) back in rotation ({self.reason})"
+        return f"Account-{self.number} ({self.email}) back in rotation ({public_switch_reason(self.reason)})"
 
 
 @dataclass(frozen=True)
@@ -432,8 +451,10 @@ class AllExhaustedEvent(AutoSwitchEvent):
 
     def human(self) -> str:
         if self.earliest_reset_at:
-            return f"all accounts exhausted; earliest reset {self.earliest_reset_at}"
-        return "all accounts exhausted; no reset time known"
+            return authored_message(
+                "all accounts exhausted; earliest reset {}", public_timestamp(self.earliest_reset_at),
+            )
+        return authored_message("all accounts exhausted; no reset time known")
 
 
 @dataclass(frozen=True)
@@ -446,7 +467,7 @@ class SleepEvent(AutoSwitchEvent):
         return {"seconds": round(self.seconds, 1), "until": self.until}
 
     def human(self) -> str:
-        return f"sleeping {self.seconds / 60:.0f}m (until {self.until})"
+        return authored_message("sleeping {:.0f}m (until {})", self.seconds / 60, public_timestamp(self.until))
 
 
 @dataclass(frozen=True)
@@ -456,10 +477,11 @@ class ErrorEvent(AutoSwitchEvent):
     transient: bool = True
 
     def _fields(self) -> dict:
-        return {"message": self.message, "transient": self.transient}
+        return {"message": public_error_message(self.message), "transient": self.transient}
 
     def human(self) -> str:
-        return f"error: {self.message}" + (" (will retry)" if self.transient else "")
+        retry = authored_message(" (will retry)") if self.transient else authored_message("")
+        return authored_message("error: {}{}", public_error_message(self.message), retry)
 
 
 @dataclass(frozen=True)
@@ -472,10 +494,10 @@ class ConfigWarningEvent(AutoSwitchEvent):
     message: str
 
     def _fields(self) -> dict:
-        return {"message": self.message}
+        return {"message": public_error_message(self.message)}
 
     def human(self) -> str:
-        return f"warning: {self.message}"
+        return authored_message("warning: {}", public_error_message(self.message))
 
 
 # ---------------------------------------------------------------------------
@@ -723,10 +745,10 @@ def _blind_detail(binding: BindingWindow | None, entry: UsageEntry | None) -> st
     """What the engine last knew of an active account that is
     ``_active_reading_blind``, for the events that explain a hold or a move."""
     if binding is None or entry is None or entry.age_s is None:
-        return "no current reading, usage refresh rate-limited"
-    return (
-        f"{binding.label} {pct_label(binding.pct)}% read "
-        f"{round(entry.age_s / 60)}m ago, usage refresh rate-limited"
+        return authored_message("no current reading, usage refresh rate-limited")
+    return authored_message(
+        "{} {}% read {}m ago, usage refresh rate-limited",
+        public_model_name(binding.label), pct_label(binding.pct), round(entry.age_s / 60),
     )
 
 
@@ -984,7 +1006,7 @@ class AutoSwitchEngine:
             try:
                 self.switcher.backfill_account_uuid(number, ta_uuid)
             except Exception as e:  # never let bookkeeping break a freshen
-                _logger.debug("uuid backfill failed for account %s: %r", number, e)
+                _logger.debug("uuid backfill failed for account %s: %s", number, exception_summary(e))
             return False
         return slot_identity["uuid"] != ta_uuid
 
@@ -997,11 +1019,11 @@ class AutoSwitchEngine:
             self._persist_health_counters(self._health_account)
             return outcome
         except ClaudeSwitchError as e:
-            self._emit(ErrorEvent(message=str(e), transient=True))
+            self._emit(ErrorEvent(message=exception_summary(e), transient=True))
             return TickOutcome.ERROR
         except Exception as e:  # pragma: no cover - safety net
             self._emit(
-                ErrorEvent(message=f"{type(e).__name__}: {e}", transient=True)
+                ErrorEvent(message=exception_summary(e), transient=True)
             )
             return TickOutcome.ERROR
 
@@ -1182,14 +1204,14 @@ class AutoSwitchEngine:
                 self._emit(
                     NoSwitchEvent(
                         reason="unmanaged-active-account",
-                        detail="run 'cswap --add-account' to include it in rotation",
+                        detail=authored_message("run 'cswap --add-account' to include it in rotation"),
                     )
                 )
             else:
                 self._emit(
                     NoSwitchEvent(
                         reason="no-active-account",
-                        detail="log in and run 'cswap --add-account' first",
+                        detail=authored_message("log in and run 'cswap --add-account' first"),
                     )
                 )
             return TickOutcome.NO_ACTION
@@ -1225,7 +1247,7 @@ class AutoSwitchEngine:
                 threshold=thresholds[current],
                 weekly_threshold=settings.weekly_threshold,
                 fetch_errors={
-                    num: entry.last_error
+                    num: diagnostic_status(entry.last_error)
                     for num, entry in entries.items()
                     if usage.get(num) is None and entry.last_error
                 },
@@ -1249,7 +1271,7 @@ class AutoSwitchEngine:
             self._emit(
                 NoSwitchEvent(
                     reason="active-api-key",
-                    detail="API-key accounts have no quota to watch",
+                    detail=authored_message("API-key accounts have no quota to watch"),
                 )
             )
             return TickOutcome.NO_ACTION
@@ -1281,10 +1303,9 @@ class AutoSwitchEngine:
                 self._emit(
                     NoSwitchEvent(
                         reason="active-usage-stale",
-                        detail=(
-                            f"{_blind_detail(active_binding, active_entry)}; "
-                            f"{self._unhealthy_ticks}/{settings.unhealthy_ticks} "
-                            "before moving to an account with a recent reading"
+                        detail=authored_message(
+                            '{}; {}/{} before moving to an account with a recent reading',
+                            _blind_detail(active_binding, active_entry), self._unhealthy_ticks, settings.unhealthy_ticks,
                         ),
                     )
                 )
@@ -1333,9 +1354,8 @@ class AutoSwitchEngine:
                     self._emit(
                         NoSwitchEvent(
                             reason="active-idle",
-                            detail=(
-                                "token expired while Claude Code is idle; "
-                                "resumes on next use"
+                            detail=authored_message(
+                                "token expired while Claude Code is idle; resumes on next use"
                             ),
                         )
                     )
@@ -1355,9 +1375,9 @@ class AutoSwitchEngine:
                 self._emit(
                     NoSwitchEvent(
                         reason="active-usage-unknown",
-                        detail=(
-                            f"{self._unhealthy_ticks}/{settings.unhealthy_ticks} "
-                            "before failover"
+                        detail=authored_message(
+                            '{}/{} before failover',
+                            self._unhealthy_ticks, settings.unhealthy_ticks,
                         ),
                     )
                 )
@@ -1548,7 +1568,7 @@ class AutoSwitchEngine:
                 self._emit(
                     NoSwitchEvent(
                         reason="active-usage-refreshed",
-                        detail="read again during this check",
+                        detail=authored_message("read again during this check"),
                     )
                 )
                 return TickOutcome.NO_ACTION
@@ -1626,13 +1646,13 @@ class AutoSwitchEngine:
             if priority_active_ready:
                 self._emit(NoSwitchEvent(
                     reason="already-consuming-priority",
-                    detail="no usable account has higher priority or an earlier weekly reset in this tier",
+                    detail=authored_message("no usable account has higher priority or an earlier weekly reset in this tier"),
                 ))
                 return TickOutcome.NO_ACTION
             if priority_mode:
                 self._emit(NoSwitchEvent(
                     reason="no-qualifying-candidate",
-                    detail="no candidate is below every switch line with readable usage; waiting for recovery",
+                    detail=authored_message("no candidate is below every switch line with readable usage; waiting for recovery"),
                 ))
                 return TickOutcome.BLOCKED
             if not any_known:
@@ -1641,7 +1661,7 @@ class AutoSwitchEngine:
                 self._emit(
                     NoSwitchEvent(
                         reason="no-comparison",
-                        detail="no candidate has readable usage",
+                        detail=authored_message("no candidate has readable usage"),
                     )
                 )
                 return TickOutcome.BLOCKED
@@ -1658,9 +1678,9 @@ class AutoSwitchEngine:
                         NoSwitchEvent(
                             reason="reset-unknown",
                             detail=(
-                                "active account's weekly reset time is "
+                                authored_message("active account's weekly reset time is "
                                 "unknown; consume-first is idle until it "
-                                "is reported"
+                                "is reported")
                             ),
                         )
                     )
@@ -1671,7 +1691,7 @@ class AutoSwitchEngine:
                 self._emit(
                     NoSwitchEvent(
                         reason="already-consuming-soonest",
-                        detail="no sooner-resetting account with room to spare",
+                        detail=authored_message("no sooner-resetting account with room to spare"),
                     )
                 )
                 return TickOutcome.NO_ACTION
@@ -1690,9 +1710,9 @@ class AutoSwitchEngine:
                     NoSwitchEvent(
                         reason="no-qualifying-candidate",
                         detail=(
-                            "no candidate is below its switch lines and better "
+                            authored_message("no candidate is below its switch lines and better "
                             "than the active account by the hysteresis "
-                            "margin, or usage is unreadable this tick"
+                            "margin, or usage is unreadable this tick")
                         ),
                     )
                 )
@@ -1745,10 +1765,10 @@ class AutoSwitchEngine:
                     self._emit(
                         NoSwitchEvent(
                             reason="stale-usage",
-                            detail=(
-                                f"account {num} usage could not be refreshed "
-                                "this tick (backoff or a concurrent poller); "
-                                "retrying"
+                            detail=authored_message(
+                                'account {} usage could not be refreshed this tick (backoff or a '
+                                'concurrent poller); retrying',
+                                diagnostic_id(num),
                             ),
                         )
                     )
@@ -1794,9 +1814,9 @@ class AutoSwitchEngine:
         if systemic or transient_failure:
             self._emit(
                 ErrorEvent(
-                    message="could not freshen: " + _SYSTEMIC_MESSAGES[systemic]
+                    message=authored_message("could not freshen: {}", _SYSTEMIC_MESSAGES[systemic])
                     if systemic
-                    else "could not freshen any candidate (network?)",
+                    else authored_message("could not freshen any candidate (network?)"),
                     transient=True,
                 )
             )
@@ -2280,9 +2300,9 @@ class AutoSwitchEngine:
         self._emit(
             NoSwitchEvent(
                 reason="no-verified-target",
-                detail=(
-                    f"{_blind_detail(binding, entry)}; staying: no other "
-                    "account has a recent reading with room to spare"
+                detail=authored_message(
+                    '{}; staying: no other account has a recent reading with room to spare',
+                    _blind_detail(binding, entry),
                 ),
             )
         )
@@ -2793,7 +2813,7 @@ class AutoSwitchEngine:
                 self._emit(
                     NoSwitchEvent(
                         reason="already-active",
-                        detail=(result or {}).get("reason", ""),
+                        detail=public_switch_reason((result or {}).get("reason", "")),
                     )
                 )
                 return TickOutcome.NO_ACTION
@@ -2903,17 +2923,12 @@ class AutoSwitchEngine:
             if isinstance(s, dict) and isinstance(s.get("name"), str)
         }
         self._model_check_done = True
-        missing = [name for low, name in wanted.items() if low not in seen]
+        missing = sum(name not in seen for name in wanted)
         if missing:
-            self._emit(
-                ConfigWarningEvent(
-                    message=(
-                        f"autoswitch.model: {', '.join(missing)} matches no "
-                        "account's usage windows — only the 5h/7d limits are "
-                        "being watched for it (typo?)"
-                    )
-                )
-            )
+            self._emit(ConfigWarningEvent(authored_message(
+                "autoswitch.model: {} configured model(s) match no account's usage windows; "
+                "only the 5h/7d limits are watched for those models.", missing,
+            )))
 
     def _earliest_recovery(
         self, usage: dict[str, dict | str | None]
@@ -3048,7 +3063,7 @@ class AutoSwitchEngine:
                 outcome = self.tick()
             except Exception as e:  # pragma: no cover - tick() already guards
                 self._emit(
-                    ErrorEvent(message=f"{type(e).__name__}: {e}", transient=True)
+                    ErrorEvent(message=exception_summary(e), transient=True)
                 )
                 outcome = TickOutcome.ERROR
             delay = self._next_delay(outcome)

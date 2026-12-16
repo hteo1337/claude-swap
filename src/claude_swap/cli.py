@@ -9,10 +9,20 @@ import math
 import os
 import sys
 from datetime import datetime, timezone
+from pathlib import Path
 
+from claude_swap.diagnostics import (
+    authored_message,
+    diagnostic_id,
+    diagnostic_build,
+    exception_summary,
+    public_error_message,
+    diagnostic_choice,
+    diagnostic_stash_id,
+)
 from claude_swap import __version__, paths, printer
 from claude_swap.exceptions import ClaudeSwitchError, ConfigError, SessionError
-from claude_swap.json_output import error_envelope
+from claude_swap.json_output import bounded_json, error_envelope
 from claude_swap.models import (
     ACCOUNT_PRIORITY_MAX,
     ACCOUNT_THRESHOLD_MAX,
@@ -31,7 +41,7 @@ from claude_swap.printer import (
 from claude_swap.settings import (
     AUTOSWITCH_STRATEGIES,
     load_ui_settings,
-    load_update_settings,
+    setting_value_for_display,
 )
 from claude_swap.switcher import ClaudeAccountSwitcher
 
@@ -53,6 +63,58 @@ def _prog_name() -> str:
     if not name or name in {"__main__", "python", "python3", "py"}:
         return "cswap"
     return name
+
+
+class _ArgumentParser(argparse.ArgumentParser):
+    """Report CLI syntax errors without displaying rejected arguments."""
+
+    def _argument_error(self, action: argparse.Action, expectation: str) -> None:
+        # The labels are declared by cswap when it registers the argument.
+        name = " / ".join(action.option_strings) or action.metavar or action.dest
+        self.error(authored_message(
+            "{} {}", diagnostic_choice(name, name), diagnostic_choice(expectation, expectation),
+        ))
+
+    def _get_value(self, action, arg_string):
+        try:
+            return super()._get_value(action, arg_string)
+        except argparse.ArgumentError:
+            expectation = {
+                int: "expects an integer",
+                float: "expects a number",
+            }.get(action.type, "expects a valid value")
+            self._argument_error(action, expectation)
+
+    def _check_value(self, action, value):
+        try:
+            super()._check_value(action, value)
+        except argparse.ArgumentError:
+            self._argument_error(action, "expects one of the values listed in --help")
+
+    def _match_argument(self, action, arg_strings_pattern):
+        try:
+            return super()._match_argument(action, arg_strings_pattern)
+        except argparse.ArgumentError:
+            self._argument_error(action, "requires a value")
+
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        detail = public_error_message(message)
+        if detail == "Exception":
+            # argparse's conflict arguments are registered action labels.
+            # Compare the complete message and never print its raw text.
+            labels = {"/".join(action.option_strings) for action in self._actions if action.option_strings}
+            prefix, _, context = message.partition(": ")
+            option = prefix.removeprefix("argument ")
+            if option in labels and context.startswith("not allowed with argument "):
+                other = context.removeprefix("not allowed with argument ")
+                if other in labels:
+                    detail = f"{option} is not allowed with {other}"
+            elif option in labels and context.startswith("ignored explicit argument "):
+                detail = f"{option} does not take a value"
+            if detail == "Exception":
+                detail = "Invalid arguments. See --help for the available options."
+        self.exit(2, f"{_prog_name()}: error: {detail}\n")
 
 
 # Memorable subcommand aliases → the long-standing flags they expand to. Lets
@@ -132,7 +194,7 @@ def _run_command(argv: list[str]) -> None:
     else:
         head, tail = argv, []
 
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog=f"{_prog_name()} run",
         description=(
             "[EXPERIMENTAL] Launch Claude Code as a stored account in this "
@@ -249,7 +311,7 @@ def _rc_command(verb: str, argv: list[str]) -> None:
     Unknown argument`` and exits 1.
     """
     split = argv.index("--") if "--" in argv else len(argv)
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog=f"{_prog_name()} {verb}",
         usage="%(prog)s [NUM|EMAIL] [NAME] [options] [claude options] [-- claude args]",
         description=_RC_DESCRIPTION,
@@ -279,9 +341,9 @@ def _rc_command(verb: str, argv: list[str]) -> None:
     )
     positionals, forwarded = rest[:first_option], rest[first_option:]
     if len(positionals) > 2:
-        parser.error(f"unexpected argument: {positionals[2]}")
+        parser.error(authored_message("unexpected positional argument"))
     if len(positionals) == 2 and args.name is not None:
-        parser.error("the name is given twice: as NAME and with -n/--name")
+        parser.error(authored_message("the name is given twice: as NAME and with -n/--name"))
     args.account = positionals[0] if positionals else None
     name = positionals[1] if len(positionals) == 2 else args.name
 
@@ -353,20 +415,21 @@ def _run_launch(args: argparse.Namespace, tail: list[str]) -> None:
             return  # only reachable in tests
         if args.require_session:
             reason = (
-                f"Mapped account {email} no longer exists"
+                authored_message("Mapped account {} no longer exists", diagnostic_id(email, email=True))
                 if email is not None
-                else f"No account is mapped for {os.getcwd()}"
+                else authored_message("No account is mapped for the current directory")
             )
             raise SessionError(
-                f"{reason}, so this launch would run plain claude on the "
-                "default login rather than in a session profile, which "
-                "--require-session refuses. Pass an account (number or "
-                "email), or map this directory with `cswap map <NUM|EMAIL>`."
+                authored_message(
+                    '{}, so this launch would run plain claude on the default login rather than '
+                    'in a session profile, which --require-session refuses. Pass an account '
+                    '(number or email), or map this directory with `cswap map <NUM|EMAIL>`.',
+                    reason,
+                )
             )
         if email is not None:
             warning(
-                f"Mapped account {email} no longer exists — "
-                "launching the default account."
+                'Mapped account {} no longer exists — launching the default account.', diagnostic_id(email, email=True)
             )
         else:
             print(
@@ -376,8 +439,8 @@ def _run_launch(args: argparse.Namespace, tail: list[str]) -> None:
                 )
             )
         manager.exec_default(tail)
-    except ClaudeSwitchError as e:
-        error(f"Error: {e}")
+    except Exception as e:
+        error("Error: {}", public_error_message(e))
         sys.exit(1)
     except KeyboardInterrupt:
         print(f"\n{dimmed('Operation cancelled')}")
@@ -417,7 +480,7 @@ def _map_command(argv: list[str]) -> None:
     parser for the same reason as `run` (the main parser's required
     mutually-exclusive group can't hold a positional subcommand).
     """
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog="cswap map",
         description=(
             "Map a stored account to a directory so `cswap run` (with no "
@@ -461,7 +524,7 @@ Examples:
         account_num, email, org_uuid = switcher.resolve_account(args.account)
         target = args.path or os.getcwd()
         if not os.path.isdir(target):
-            warning(f"Warning: {target} is not an existing directory (mapping it anyway)")
+            warning('Warning: {} is not an existing directory (mapping it anyway)', target)
         previous = store.get(target)
         store.set(target, email, org_uuid)
 
@@ -474,8 +537,8 @@ Examples:
             )
         else:
             print(f"{accent('Mapped')} {shown} → Account-{account_num} ({email})")
-    except ClaudeSwitchError as e:
-        error(f"Error: {e}")
+    except Exception as e:
+        error("Error: {}", public_error_message(e))
         sys.exit(1)
     except KeyboardInterrupt:
         print(f"\n{dimmed('Operation cancelled')}")
@@ -484,7 +547,7 @@ Examples:
 
 def _unmap_command(argv: list[str]) -> None:
     """Handle `cswap unmap [PATH]` — remove a directory→account mapping."""
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog="cswap unmap",
         description="Remove a directory → account mapping (default: current directory).",
     )
@@ -510,8 +573,8 @@ def _unmap_command(argv: list[str]) -> None:
             print(f"{accent('Unmapped')} {shown}")
         else:
             print(dimmed(f"No mapping for {shown}"))
-    except ClaudeSwitchError as e:
-        error(f"Error: {e}")
+    except Exception as e:
+        error("Error: {}", public_error_message(e))
         sys.exit(1)
     except KeyboardInterrupt:
         print(f"\n{dimmed('Operation cancelled')}")
@@ -537,7 +600,7 @@ def _tokens_command(argv: list[str]) -> None:
 
     from claude_swap import tokens
 
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog=f"{_prog_name()} tokens",
         description="Tokens sent and received per prompt, from this computer's Claude Code logs.",
     )
@@ -568,7 +631,7 @@ def _tokens_command(argv: list[str]) -> None:
     listed = prompts[-args.limit:] if args.limit > 0 else []
 
     if args.json:
-        print(json.dumps(_tokens_json(hours, totals, listed), indent=2))
+        print(json.dumps(bounded_json(_tokens_json(hours, totals, listed)), indent=2))
     else:
         _print_tokens_report(hours, totals, listed)
 
@@ -721,7 +784,7 @@ def _unclaimed_command(argv: list[str]) -> None:
     only bare ids, so without this there is nothing to look at and nothing to
     drop short of hand-editing the manifest.
     """
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog=f"{_prog_name()} unclaimed",
         description=(
             "List stashed credential entries, or purge one by id. "
@@ -742,22 +805,35 @@ def _unclaimed_command(argv: list[str]) -> None:
         entries = switcher.list_unclaimed_credentials()
 
         if args.purge:
-            if args.purge not in entries:
-                error(f"Error: no unclaimed entry {args.purge}")
+            purge_id = diagnostic_stash_id(args.purge)
+            if purge_id == "<invalid id>" or args.purge not in entries:
+                error("Error: no unclaimed entry matches the supplied ID.")
                 sys.exit(1)
             switcher._store._remove_unclaimed_credential(args.purge)
-            print(f"{accent('Purged')} {args.purge}")
+            print(authored_message("Purged {}", purge_id))
             return
 
         if not entries:
             print(dimmed("No unclaimed credential entries"))
             return
         for entry_id, meta in sorted(entries.items()):
-            slot = meta.get("configSlot") or "?"
-            reason = meta.get("reason") or "orphaned (no manifest row)"
-            print(f"{entry_id}  slot {slot}  {reason}")
-    except ClaudeSwitchError as e:
-        error(f"Error: {e}")
+            slot = meta.get("configSlot")
+            reason = meta.get("reason")
+            if reason is None:
+                label = authored_message("orphaned (no manifest row)")
+            else:
+                label = diagnostic_choice(
+                    reason, "alien", "foreign", "known-foreign", "api-key-mismatch",
+                    "displaced-live-login", "consume-gate-store-unreadable",
+                    "consume-gate-slot-removed", "consume-gate-cas-conflict",
+                    "consume-gate-persist-lock-failed", "consume-gate-persist-failed",
+                ) or authored_message("unknown reason")
+            print(authored_message(
+                "{}  slot {}  {}", diagnostic_stash_id(entry_id),
+                diagnostic_id(slot) if slot is not None else authored_message("?"), label,
+            ))
+    except Exception as e:
+        error("Error: {}", public_error_message(e))
         sys.exit(1)
     except KeyboardInterrupt:
         print(f"\n{dimmed('Operation cancelled')}")
@@ -772,7 +848,7 @@ def _desktop_command(argv: list[str]) -> None:
     With none, lists the windows. How a window is started and told apart
     from the others is in ``desktop.py``.
     """
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog=f"{_prog_name()} desktop",
         description=(
             "[EXPERIMENTAL, macOS and Windows] Open a Claude Desktop window "
@@ -805,13 +881,13 @@ Examples:
     parser.add_argument("--debug", action="store_true", help="Enable debug logging")
     args = parser.parse_args(argv)
     if args.delete and args.account is None:
-        parser.error("--delete needs an account")
+        parser.error(authored_message("--delete needs an account"))
 
     try:
         from claude_swap import desktop
 
         if not desktop.supported():
-            raise desktop.DesktopError(desktop.UNSUPPORTED)
+            raise desktop.unsupported_error()
         switcher = ClaudeAccountSwitcher(debug=args.debug)
         _guard_root(switcher)
 
@@ -840,7 +916,7 @@ Examples:
             try:
                 desktop.remove_profile(folder)
             except OSError as e:
-                raise desktop.DesktopError(f"Could not delete {folder}: {e}") from e
+                raise desktop.DesktopError(authored_message('Could not delete {}: {}', folder, exception_summary(e))) from None
             print(f"{accent('Deleted')} {folder}")
             return
 
@@ -849,10 +925,7 @@ Examples:
             print(f"The Claude Desktop window of {label} is already open.")
         elif result.folder_unused:
             warning(
-                f"Claude Desktop started, but it left {folder} empty: this "
-                "version of the app did not use the folder cswap gave it, so "
-                "the window is not a separate one. `cswap desktop` does not "
-                "work with it."
+                'Claude Desktop started, but it left {} empty: this version of the app did not use the folder cswap gave it, so the window is not a separate one. `cswap desktop` does not work with it.', folder
             )
             sys.exit(1)
         elif result.first_use:
@@ -871,9 +944,9 @@ Examples:
         if result.started and not result.first_use:
             last = switcher.desktop_last_account(account_num)
             if last:
-                warning(_desktop_other_account_note(switcher, email, last))
-    except ClaudeSwitchError as e:
-        error(f"Error: {e}")
+                warning('{}', _desktop_other_account_note(switcher, email, last, for_warning=True))
+    except Exception as e:
+        error("Error: {}", public_error_message(e))
         sys.exit(1)
     except KeyboardInterrupt:
         print(f"\n{dimmed('Operation cancelled')}")
@@ -881,19 +954,24 @@ Examples:
 
 
 def _desktop_other_account_note(
-    switcher: ClaudeAccountSwitcher, email: str, last_account: str
+    switcher: ClaudeAccountSwitcher, email: str, last_account: str, *,
+    for_warning: bool = False,
 ) -> str:
     """The sentence for a window whose last sign-in was another account
     (``last_account`` as ``desktop_last_account`` gives it)."""
-    who = (
-        "an account cswap does not manage" if last_account == "other"
-        else f"Account-{last_account} "
-        f"({switcher.account_identity(last_account)['email']})"
-    )
-    return (
-        f"Last signed in as {who}, not {email}. Sign out in that window "
-        "and sign in again to change it."
-    )
+    other_email = None if last_account == "other" else switcher.account_identity(last_account)["email"]
+    if for_warning:
+        who = (
+            authored_message("an account cswap does not manage") if other_email is None
+            else authored_message("Account-{} ({})", diagnostic_id(last_account),
+                                  diagnostic_id(other_email, email=True))
+        )
+        return authored_message(
+            "Last signed in as {}, not {}. Sign out in that window and sign in again to change it.",
+            who, diagnostic_id(email, email=True),
+        )
+    who = "an account cswap does not manage" if other_email is None else f"Account-{last_account} ({other_email})"
+    return f"Last signed in as {who}, not {email}. Sign out in that window and sign in again to change it."
 
 
 def _print_desktop_windows(switcher: ClaudeAccountSwitcher) -> None:
@@ -922,7 +1000,7 @@ def _print_desktop_windows(switcher: ClaudeAccountSwitcher) -> None:
             )
             print(f"     {muted(note)}")
     if any(r["open"] is None for r in rows if r["used"]):
-        warning(f"{desktop.cannot_tell()}, so open windows are not marked.")
+        warning('{}, so open windows are not marked.', desktop.cannot_tell())
     if strays:
         root = rows[0]["folder"].parent
         print(muted(
@@ -939,7 +1017,7 @@ def _swap_command(argv: list[str]) -> None:
     `alias` (the main parser's required mutually-exclusive group can't hold
     a positional subcommand).
     """
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog=f"{_prog_name()} swap",
         description=(
             "Exchange two accounts' slot numbers, so they trade places in "
@@ -968,8 +1046,8 @@ Examples:
         for num in sorted((num_a, num_b), key=int):
             email = accounts.get(num, {}).get("email", "")
             print(f"  {num}: {email}")
-    except ClaudeSwitchError as e:
-        error(f"Error: {e}")
+    except Exception as e:
+        error("Error: {}", public_error_message(e))
         sys.exit(1)
     except KeyboardInterrupt:
         print(f"\n{dimmed('Operation cancelled')}")
@@ -984,7 +1062,7 @@ def _move_command(argv: list[str]) -> None:
     two accounts trade places. `swap a b` is exactly `move a <b's slot>`.
     Pre-dispatched before the main parser for the same reason as `alias`.
     """
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog=f"{_prog_name()} move",
         description=(
             "Assign an account to a slot number. An empty slot relocates the "
@@ -1021,8 +1099,8 @@ Examples:
         else:
             email = accounts.get(num_target, {}).get("email", "")
             print(f"{accent('Moved')} {email} to slot {num_target}")
-    except ClaudeSwitchError as e:
-        error(f"Error: {e}")
+    except Exception as e:
+        error("Error: {}", public_error_message(e))
         sys.exit(1)
     except KeyboardInterrupt:
         print(f"\n{dimmed('Operation cancelled')}")
@@ -1037,7 +1115,7 @@ def _alias_command(argv: list[str]) -> None:
     parser for the same reason as `map` (the main parser's required
     mutually-exclusive group can't hold a positional subcommand).
     """
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog="cswap alias",
         description=(
             "Set, remove, or list a short display alias for an account. "
@@ -1070,11 +1148,11 @@ Examples:
     args = parser.parse_args(argv)
 
     if args.unset and args.alias_name:
-        parser.error("--unset does not take a NAME argument")
+        parser.error(authored_message("--unset does not take a NAME argument"))
     if args.unset and args.account is None:
-        parser.error("NUM|EMAIL is required with --unset")
+        parser.error(authored_message("NUM|EMAIL is required with --unset"))
     if args.account is not None and not args.unset and not args.alias_name:
-        parser.error("NAME is required (or pass --unset to remove the alias)")
+        parser.error(authored_message("NAME is required (or pass --unset to remove the alias)"))
 
     try:
         switcher = ClaudeAccountSwitcher(debug=args.debug)
@@ -1096,8 +1174,8 @@ Examples:
         else:
             account_num, normalized = switcher.set_alias(args.account, args.alias_name)
             print(f"{accent('Set alias')} '{normalized}' for Account {account_num}")
-    except ClaudeSwitchError as e:
-        error(f"Error: {e}")
+    except Exception as e:
+        error("Error: {}", public_error_message(e))
         sys.exit(1)
     except KeyboardInterrupt:
         print(f"\n{dimmed('Operation cancelled')}")
@@ -1116,7 +1194,7 @@ def _threshold_command(argv: list[str]) -> None:
     The value is validated inside `set_account_threshold`, before any file is
     touched, so a rejected value leaves `sequence.json` byte-identical.
     """
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog="cswap threshold",
         description=(
             "Set, remove, or list a per-account switch-away threshold. The "
@@ -1157,11 +1235,11 @@ Valid range: {ACCOUNT_THRESHOLD_MIN:g}-{ACCOUNT_THRESHOLD_MAX:g} (percent used).
     args = parser.parse_args(argv)
 
     if args.unset and args.threshold:
-        parser.error("--unset does not take a PCT argument")
+        parser.error(authored_message("--unset does not take a PCT argument"))
     if args.unset and args.account is None:
-        parser.error("NUM|EMAIL is required with --unset")
+        parser.error(authored_message("NUM|EMAIL is required with --unset"))
     if args.account is not None and not args.unset and args.threshold is None:
-        parser.error("PCT is required (or pass --unset to remove the override)")
+        parser.error(authored_message("PCT is required (or pass --unset to remove the override)"))
 
     try:
         switcher = ClaudeAccountSwitcher(debug=args.debug)
@@ -1175,11 +1253,13 @@ Valid range: {ACCOUNT_THRESHOLD_MIN:g}-{ACCOUNT_THRESHOLD_MAX:g} (percent used).
             args.account, None if args.unset else args.threshold
         )
     except ValueError as e:
-        # normalize_account_threshold's message; it always names the range.
-        error(f"Error: {e}")
+        error(
+            "Threshold must be between {:g} and {:g} ({}).",
+            ACCOUNT_THRESHOLD_MIN, ACCOUNT_THRESHOLD_MAX, exception_summary(e),
+        )
         sys.exit(1)
-    except ClaudeSwitchError as e:
-        error(f"Error: {e}")
+    except Exception as e:
+        error("Error: {}", public_error_message(e))
         sys.exit(1)
     except KeyboardInterrupt:
         print(f"\n{dimmed('Operation cancelled')}")
@@ -1192,11 +1272,15 @@ def _print_threshold_table(switcher: ClaudeAccountSwitcher) -> None:
     The global line is printed unconditionally: an operator reading a list of
     overrides needs to know what the accounts *without* one are using.
     """
-    from claude_swap.settings import load_settings
+    from claude_swap.settings import effective_settings, format_setting_value
 
-    default = load_settings(switcher.backup_dir).threshold
+    default = next(
+        value for spec, value, _ in effective_settings(switcher.backup_dir, for_display=True)
+        if spec.dotted == "autoswitch.threshold"
+    )
+    label = f"{default:g}%" if isinstance(default, (int, float)) else format_setting_value(default)
     print(bolded("Switch-away thresholds:"))
-    print(f"  {dimmed('global default')}  {default:g}%")
+    print(f"  {dimmed('global default')}  {label}")
 
     rows = sorted(
         (
@@ -1215,7 +1299,7 @@ def _print_threshold_table(switcher: ClaudeAccountSwitcher) -> None:
 
 def _priority_command(argv: list[str]) -> None:
     """Set, clear, or inspect tiers without enabling the strategy implicitly."""
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog="cswap priority",
         description=(
             "Set or list account priority tiers for the optional "
@@ -1232,11 +1316,11 @@ def _priority_command(argv: list[str]) -> None:
     parser.add_argument("--debug", action="store_true")
     args = parser.parse_args(argv)
     if args.unset and args.priority is not None:
-        parser.error("--unset does not take a TIER argument")
+        parser.error(authored_message("--unset does not take a TIER argument"))
     if args.unset and args.account is None:
-        parser.error("NUM|EMAIL|ALIAS is required with --unset")
+        parser.error(authored_message("NUM|EMAIL|ALIAS is required with --unset"))
     if args.account is not None and args.priority is None and not args.unset:
-        parser.error("TIER is required (or pass --unset)")
+        parser.error(authored_message("TIER is required (or pass --unset)"))
     try:
         switcher = ClaudeAccountSwitcher(debug=args.debug)
         _guard_root(switcher)
@@ -1247,8 +1331,14 @@ def _priority_command(argv: list[str]) -> None:
             print(dimmed("Used only by: cswap auto --strategy priority-consume-first"))
             return
         switcher.set_account_priority(args.account, None if args.unset else args.priority)
-    except (ValueError, ClaudeSwitchError) as e:
-        error(f"Error: {e}")
+    except ValueError as e:
+        error(
+            "Priority must be an integer between 0 and {} ({}).",
+            ACCOUNT_PRIORITY_MAX, exception_summary(e),
+        )
+        sys.exit(1)
+    except Exception as e:
+        error("Error: {}", public_error_message(e))
         sys.exit(1)
     except KeyboardInterrupt:
         sys.exit(130)
@@ -1267,7 +1357,7 @@ def _auto_command(argv: list[str]) -> None:
     import signal
     import time as _time
 
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog="cswap auto",
         description=(
             "Automatically switch accounts when the active one nears its "
@@ -1380,7 +1470,9 @@ Defaults live in settings.json in the backup root; flags override them.
     )
     args = parser.parse_args(argv)
 
-    from claude_swap.autoswitch import AutoSwitchEngine, AutoSwitchEvent, pct_label
+    from claude_swap.autoswitch import (
+        AutoSwitchEngine, AutoSwitchEvent, setting_interval_label, setting_threshold_label,
+    )
     from claude_swap.paths import get_claude_settings_path
     from claude_swap.printer import accent, yellowed
     from claude_swap.settings import (
@@ -1425,14 +1517,16 @@ Defaults live in settings.json in the backup root; flags override them.
         signal.signal(signal.SIGTERM, lambda *_: engine.stop())
         if not args.json:
             weekly = (
-                f", weekly {pct_label(settings.weekly_threshold)}%"
+                ", weekly " + setting_threshold_label("autoswitch.weeklyThreshold", settings.weekly_threshold)
                 if settings.weekly_threshold is not None
                 else ""
             )
+            threshold = setting_threshold_label("autoswitch.threshold", settings.threshold)
+            interval = setting_interval_label(settings.interval_seconds)
             print(
                 dimmed(
-                    f"Auto-switch running: threshold {pct_label(settings.threshold)}%"
-                    f"{weekly}, every {settings.interval_seconds:.0f}s"
+                    f"Auto-switch running: threshold {threshold}"
+                    f"{weekly}, every {interval}"
                     f"{' (dry-run)' if args.dry_run else ''} — Ctrl-C to stop"
                 )
             )
@@ -1451,11 +1545,11 @@ Defaults live in settings.json in the backup root; flags override them.
                     file=sys.stderr,
                 )
         sys.exit(engine.run_loop())
-    except ClaudeSwitchError as e:
+    except Exception as e:
         if args.json:
-            print(json.dumps(error_envelope(e)))
+            print(json.dumps(bounded_json(error_envelope(e))))
         else:
-            error(f"Error: {e}")
+            error("Error: {}", public_error_message(e))
         sys.exit(1)
     except KeyboardInterrupt:
         print(
@@ -1533,7 +1627,7 @@ def _config_command(argv: list[str]) -> None:
         f"  {spec.dotted:<34}{spec.help} (default {format_setting_value(spec.default)})"
         for spec in SETTING_SPECS.values()
     )
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog="cswap config",
         description=(
             "Read and edit claude-swap settings (settings.json in the "
@@ -1592,7 +1686,7 @@ Examples:
     json_mode = bool(getattr(args, "json", False))
     action = args.action or "list"
     if json_mode and action not in ("list", "get"):
-        parser.error("--json can only be used with list or get")
+        parser.error(authored_message("--json can only be used with list or get"))
 
     try:
         switcher = ClaudeAccountSwitcher(debug=args.debug)
@@ -1605,22 +1699,22 @@ Examples:
         if action == "path":
             print(settings_write_path(root))
         elif action == "list":
-            rows = effective_settings(root)
+            rows = effective_settings(root, for_display=True)
             ignored = unrecognized_keys(root)
             if json_mode:
                 payload = {
                     "schemaVersion": 1,
-                    "path": str(settings_write_path(root)),
+                    "path": authored_message("{}", settings_write_path(root)),
                     "settings": [
-                        {"key": spec.dotted, "value": value, "isSet": is_set}
+                        {"key": diagnostic_choice(spec.dotted, *SETTING_SPECS), "value": value, "isSet": is_set}
                         for spec, value, is_set in rows
                     ],
                     "unrecognized": [
-                        {"key": item.dotted, "suggestion": item.suggestion}
+                        {"key": item.public_key(), "suggestion": item.public_suggestion()}
                         for item in ignored
                     ],
                 }
-                print(json.dumps(payload, indent=2))
+                print(json.dumps(bounded_json(payload), indent=2))
             else:
                 key_w = max(len(spec.dotted) for spec, _, _ in rows)
                 val_w = max(len(format_setting_value(v)) for _, v, _ in rows)
@@ -1629,22 +1723,22 @@ Examples:
                     print(line if is_set else f"{line}  {dimmed('(default)')}")
                 for item in ignored:
                     warning(
-                        f"Warning: settings.json: {item.describe()}",
+                        'Warning: settings.json: {}', item.describe(),
                         file=sys.stderr,
                     )
         elif action == "get":
             spec = setting_spec(args.key)
             value, is_set = next(
-                (v, s) for sp, v, s in effective_settings(root) if sp is spec
+                (v, s) for sp, v, s in effective_settings(root, for_display=True) if sp is spec
             )
             if json_mode:
                 payload = {
                     "schemaVersion": 1,
-                    "key": spec.dotted,
+                    "key": diagnostic_choice(spec.dotted, *SETTING_SPECS),
                     "value": value,
                     "isSet": is_set,
                 }
-                print(json.dumps(payload, indent=2))
+                print(json.dumps(bounded_json(payload), indent=2))
             else:
                 print(format_setting_value(value))
         elif action == "set":
@@ -1652,7 +1746,8 @@ Examples:
             value = set_setting(root, args.key, args.value)
             if args.key == dialog_key:
                 apply_account_dialog(root, value, stored_before=dialog_stored)
-            print(f"{args.key} = {format_setting_value(value)}")
+            displayed = setting_value_for_display(args.key, value)
+            print(f"{args.key} = {format_setting_value(displayed)}")
             usage = load_usage_settings(root)
             if (
                 args.key.startswith("usage.")
@@ -1673,13 +1768,16 @@ Examples:
             if unset_setting(root, args.key):
                 spec = setting_spec(args.key)
                 value, is_set = next(
-                    (v, s) for sp, v, s in effective_settings(root) if sp is spec
+                    (v, s) for sp, v, s in effective_settings(root, for_display=True)
+                    if sp is spec
                 )
                 # Only a changed choice reaches Claude Code's file, so an
                 # entry someone added by hand is not removed by clearing a
                 # key that never asked for it.
-                if args.key == dialog_key and value != dialog_before:
-                    apply_account_dialog(root, value, stored_before=dialog_stored)
+                if args.key == dialog_key:
+                    dialog_after = load_claude_settings(root).disable_account_dialog
+                    if dialog_after != dialog_before:
+                        apply_account_dialog(root, dialog_after, stored_before=dialog_stored)
                 # With settings.local.json in play, settings.json may still set it.
                 now = (
                     f"now {format_setting_value(value)}, from settings.json"
@@ -1689,18 +1787,20 @@ Examples:
                 print(f"{args.key} unset ({now})")
             else:
                 spec = setting_spec(args.key)
-                from_base = any(s for sp, _, s in effective_settings(root) if sp is spec)
+                from_base = any(
+                    s for sp, _, s in effective_settings(root, for_display=True) if sp is spec
+                )
                 why = (
                     "is set in settings.json, which this command does not write"
                     if from_base
                     else "is not set"
                 )
                 print(muted(f"{args.key} {why}; nothing to do"), file=sys.stderr)
-    except ClaudeSwitchError as e:
+    except Exception as e:
         if json_mode:
-            print(json.dumps(error_envelope(e), indent=2))
+            print(json.dumps(bounded_json(error_envelope(e)), indent=2))
         else:
-            error(f"Error: {e}")
+            error("Error: {}", public_error_message(e))
         sys.exit(1)
     except KeyboardInterrupt:
         print(
@@ -1766,13 +1866,12 @@ def _print_menubar_auto_switch(*, suggest_flag: bool) -> None:
         print("  auto-switch: on")
         return
     hint = (
-        "turn it on from the menu, or re-run with --auto-switch"
+        authored_message("turn it on from the menu, or re-run with --auto-switch")
         if suggest_flag
-        else "turn it on from the menu, or run `cswap menubar --auto-switch`"
+        else authored_message("turn it on from the menu, or run `cswap menubar --auto-switch`")
     )
     warning(
-        f"  auto-switch: off -- the menu bar shows usage but will not switch "
-        f"accounts; {hint}",
+        '  auto-switch: off -- the menu bar shows usage but will not switch accounts; {}', hint,
         file=sys.stderr,
     )
 
@@ -1792,12 +1891,12 @@ def _menubar_extra_missing() -> str | None:
 
     method = _detect_install_method()
     if method == "uv":
-        remedy = "uv tool install --force 'claude-swap[menubar]'"
+        remedy = authored_message("uv tool install --force 'claude-swap[menubar]'")
     elif method == "pipx":
-        remedy = "pipx install --force 'claude-swap[menubar]'"
+        remedy = authored_message("pipx install --force 'claude-swap[menubar]'")
     else:
-        remedy = "pip install 'claude-swap[menubar]'"
-    return f"The menu bar needs the 'menubar' extra. Install it with: {remedy}"
+        remedy = authored_message("pip install 'claude-swap[menubar]'")
+    return authored_message("The menu bar needs the 'menubar' extra. Install it with: {}", remedy)
 
 
 def _menubar_foreground(switcher, service_pid: int | None, *, worker: bool) -> int:
@@ -1809,9 +1908,9 @@ def _menubar_foreground(switcher, service_pid: int | None, *, worker: bool) -> i
     """
     if not worker and service_pid is not None:
         error(
-            f"The menu bar is already running as a service (pid {service_pid}). "
+            "The menu bar is already running as a service (pid {}). "
             "Quit it from the menu, or run 'cswap menubar --uninstall-service', "
-            "before running it in the foreground."
+            "before running it in the foreground.", service_pid,
         )
         return 1
     # menubar is import-safe without the extra; a missing rumps surfaces from
@@ -1834,7 +1933,7 @@ def _menubar_start(args) -> int:
 
     missing = _menubar_extra_missing()
     if missing:
-        error(missing)
+        error("{}", missing)
         return 1
     unsupported = framework_build_warning()
     # Before ensure(): the menu bar reads its toggle once at launch, so a
@@ -1880,16 +1979,14 @@ def _menubar_start(args) -> int:
     if result["switched_off"]:
         # macOS allowed this start; the switch only governs the start at login.
         warning(
-            f"  Switched off under {launch_agent.SYSTEM_SETTINGS_HINT}: it runs "
-            "now because you asked, but macOS will not start it at login until "
-            "you turn that back on.",
+            '  Switched off under {}: it runs now because you asked, but macOS will not start it at login until you turn that back on.', launch_agent.SYSTEM_SETTINGS_HINT,
             file=sys.stderr,
         )
     _print_menubar_auto_switch(suggest_flag=True)
     if unsupported:
         # Said here too, not only at launch: the service survives reboots and
         # shows nothing, which is the worst version of the bug.
-        warning(unsupported, file=sys.stderr)
+        warning('{}', unsupported, file=sys.stderr)
     return 0
 
 
@@ -1911,7 +2008,7 @@ def _menubar_service(args) -> int:
 
         missing = _menubar_extra_missing()
         if missing:
-            error(missing)
+            error("{}", missing)
             return 1
         unsupported = framework_build_warning()
         # Before install(): it restarts a running service, and the menu bar
@@ -1932,14 +2029,15 @@ def _menubar_service(args) -> int:
         _print_menubar_auto_switch(suggest_flag=True)
         for key, old, new in result["profile_changes"]:
             warning(
-                f"  now follows {key}={new or '(unset)'} (was {old or '(unset)'}); "
-                "the service manages that profile from now on",
+                '  now follows {}={} (was {}); the service manages that profile from now on', diagnostic_choice(key, 'CLAUDE_CONFIG_DIR', 'CLAUDE_SECURESTORAGE_CONFIG_DIR'),
+                Path(new) if new else authored_message('(unset)'),
+                Path(old) if old else authored_message('(unset)'),
                 file=sys.stderr,
             )
         print(
             dimmed(
                 "It starts at login from now on; plain `cswap menubar` is enough "
-                "to start it again. Re-run this after a cswap upgrade to point "
+                "to start it again. Re-run this after a QuotaSwap upgrade to point "
                 "launchd at the new build."
             )
         )
@@ -1947,7 +2045,7 @@ def _menubar_service(args) -> int:
             # The hint printed above is about upgrades. A reinstall does not
             # restart the service that is already running, so say that here.
             warning(
-                unsupported + "\n  Then run: cswap menubar --install-service",
+                "{}\n  Then run: cswap menubar --install-service", unsupported,
                 file=sys.stderr,
             )
         return 0
@@ -1964,7 +2062,7 @@ def _menubar_service(args) -> int:
             print("Menu bar service was not installed.")
         if result["bundle_error"]:
             warning(
-                f"  the wrapper app could not be removed: {result['bundle_error']}",
+                '  the wrapper app could not be removed: {}', result['bundle_error'],
                 file=sys.stderr,
             )
         return 0
@@ -1984,15 +2082,13 @@ def _menubar_service(args) -> int:
         print(f"  build: {result['running_build']}")
     if result["stale_build"]:
         warning(
-            f"  installed build is {result['installed_build']}; plain "
-            "`cswap menubar` restarts it onto that",
+            '  installed build is {}; plain `cswap menubar` restarts it onto that', diagnostic_build(result['installed_build']),
             file=sys.stderr,
         )
     _print_menubar_auto_switch(suggest_flag=False)
     if result["switched_off"]:
         warning(
-            f"  switched off under {launch_agent.SYSTEM_SETTINGS_HINT}; "
-            "macOS will not start it at login until you turn that back on",
+            '  switched off under {}; macOS will not start it at login until you turn that back on', launch_agent.SYSTEM_SETTINGS_HINT,
             file=sys.stderr,
         )
     if not result["configured"]:
@@ -2071,7 +2167,7 @@ def main() -> None:
     # keeps working unchanged.
     argv = _translate_subcommand(argv)
 
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog=_prog_name(),
         usage="%(prog)s <command> [args] [options]",
         description="""Multi-Account Switcher for Claude Code
@@ -2118,7 +2214,7 @@ Commands:
   %(prog)s watch                      dashboard, opened on the live watch page
   %(prog)s menubar                    macOS menu bar app, kept running by launchd
   %(prog)s menubar --service-status   is it running? does it start at login?
-  %(prog)s upgrade                    self-upgrade to latest
+  %(prog)s upgrade                    directs you to the QuotaSwap updater
   %(prog)s purge                      remove all claude-swap data
 
 Aliases: ls=list  rm=remove  update=upgrade""",
@@ -2441,7 +2537,7 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
         or args.add_token is not None
         or args.login is not None
     ):
-        parser.error("no command given — try '%(prog)s help'" % {"prog": _prog_name()})
+        parser.error(authored_message("no command given — try 'cswap help'"))
 
     # An empty value satisfies the guard above (the option *is* set) but matches
     # no truthiness-tested branch of the dispatch chain below, so cswap would
@@ -2460,62 +2556,62 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
         ("import-usage", "PATH", args.import_usage),
     ):
         if value is not None and not value:
-            parser.error(f"'{subcommand}' requires a non-empty {metavar}")
+            parser.error(authored_message("'{}' requires a non-empty {}", diagnostic_choice(subcommand, "remove", "disable", "enable", "switch", "export", "import", "import-usage"), diagnostic_choice(metavar, "NUM|EMAIL", "PATH")))
 
     if args.token_status and not args.list:
-        parser.error("--token-status can only be used with 'list'")
+        parser.error(authored_message("--token-status can only be used with 'list'"))
 
     if args.usable_first and not args.list:
-        parser.error("--usable-first can only be used with 'list'")
+        parser.error(authored_message("--usable-first can only be used with 'list'"))
 
     if args.json and not (args.list or args.status or args.switch or args.switch_to):
-        parser.error("--json can only be used with 'list', 'status', or 'switch'")
+        parser.error(authored_message("--json can only be used with 'list', 'status', or 'switch'"))
 
     if args.json and args.token_status:
         # Token status is not part of the JSON v1 schema; reject rather than
         # silently ignore it (a future additive field can add it).
-        parser.error("--token-status cannot be combined with --json")
+        parser.error(authored_message("--token-status cannot be combined with --json"))
 
     if args.strategy is not None and not args.switch:
-        parser.error("--strategy can only be used with bare 'switch'")
+        parser.error(authored_message("--strategy can only be used with bare 'switch'"))
 
     if args.model is not None and args.strategy is None:
         # Meaningless on a direct-target switch or plain rotation — nothing
         # usage-aware reads it there, so reject loudly rather than ignore.
         parser.error(
-            "--model can only be used with 'switch --strategy best' or "
-            "'switch --strategy next-available'"
+            authored_message("--model can only be used with 'switch --strategy best' or "
+            "'switch --strategy next-available'")
         )
 
     if args.slot is not None and not (args.add_account or args.add_token is not None):
-        parser.error("--slot can only be used with 'add' or 'add-token'")
+        parser.error(authored_message("--slot can only be used with 'add' or 'add-token'"))
 
     if args.email is not None and args.add_token is None and args.login is None:
-        parser.error("--email can only be used with 'add-token' or 'login'")
+        parser.error(authored_message("--email can only be used with 'add-token' or 'login'"))
 
     if args.sso and args.login is None:
-        parser.error("--sso can only be used with 'login'")
+        parser.error(authored_message("--sso can only be used with 'login'"))
 
     if args.browser and args.login is None:
-        parser.error("--browser can only be used with 'login'")
+        parser.error(authored_message("--browser can only be used with 'login'"))
 
     if args.account is not None and not args.export:
-        parser.error("--account can only be used with 'export'")
+        parser.error(authored_message("--account can only be used with 'export'"))
 
     if args.alias is not None and not (args.add_account or args.login is not None):
-        parser.error("--alias can only be used with 'add' or 'login'")
+        parser.error(authored_message("--alias can only be used with 'add' or 'login'"))
 
     if args.force and not (args.import_ or args.switch_to):
-        parser.error("--force can only be used with 'import' or 'switch <num|email>'")
+        parser.error(authored_message("--force can only be used with 'import' or 'switch <num|email>'"))
 
     if args.full and not args.export:
-        parser.error("--full can only be used with 'export'")
+        parser.error(authored_message("--full can only be used with 'export'"))
 
     if args.hold is not None and args.import_usage is None:
-        parser.error("--hold can only be used with 'import-usage'")
+        parser.error(authored_message("--hold can only be used with 'import-usage'"))
 
     if args.hold is not None and not (math.isfinite(args.hold) and args.hold >= 0):
-        parser.error("--hold must be a non-negative number of seconds")
+        parser.error(authored_message("--hold must be a non-negative number of seconds"))
 
     if (
         args.install_service
@@ -2524,8 +2620,8 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
         or args.foreground
     ) and not args.menubar:
         parser.error(
-            "--install-service, --uninstall-service, --service-status and "
-            "--foreground can only be used with 'menubar'"
+            authored_message("--install-service, --uninstall-service, --service-status and "
+            "--foreground can only be used with 'menubar'")
         )
 
     if args.auto_switch is not None and (
@@ -2535,12 +2631,11 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
         or args.foreground
     ):
         parser.error(
-            "--auto-switch/--no-auto-switch can only be used with "
-            "'menubar' or 'menubar --install-service'"
+            authored_message("--auto-switch/--no-auto-switch can only be used with "
+            "'menubar' or 'menubar --install-service'")
         )
 
-    # Self-upgrade runs before switcher init so we don't touch config/keychain
-    # just to upgrade the tool itself.
+    # Refuse self-upgrades before initializing any account state.
     if args.upgrade:
         from claude_swap.update_check import run_self_upgrade
 
@@ -2617,7 +2712,8 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
                 model_source=model_source,
             )
             if payload is not None and models:
-                payload["models"] = list(models)
+                displayed = setting_value_for_display("autoswitch.model", ", ".join(models))
+                payload["models"] = list(models) if displayed != "<redacted>" else [displayed]
                 payload["modelSource"] = model_source
         elif args.switch_to:
             payload = switcher.switch_to(
@@ -2636,7 +2732,10 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
                 try:
                     gone = launch_agent.uninstall(backup_dir=switcher.backup_dir)
                 except ClaudeSwitchError as e:
-                    warning(f"Menu bar service not removed: {e}", file=sys.stderr)
+                    warning(
+                        'Menu bar service not removed: {}', public_error_message(e),
+                        file=sys.stderr,
+                    )
                 else:
                     if gone["was_loaded"] or gone["removed"]:
                         print("Removed the menu bar service, its app bundle and logs.")
@@ -2676,13 +2775,13 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
             if args.foreground or worker:
                 sys.exit(_menubar_foreground(switcher, service_pid, worker=worker))
             sys.exit(_menubar_start(args))
-    except ClaudeSwitchError as e:
+    except Exception as e:
         # In JSON mode keep stdout pure JSON: emit the structured error envelope
         # there (exit 1) instead of a red stderr line.
         if args.json:
-            print(json.dumps(error_envelope(e), indent=2))
+            print(json.dumps(bounded_json(error_envelope(e)), indent=2))
         else:
-            error(f"Error: {e}")
+            error("Error: {}", public_error_message(e))
         sys.exit(1)
     except KeyboardInterrupt:
         # Route the cancellation note to stderr in JSON mode so stdout stays
@@ -2694,24 +2793,7 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
         sys.exit(130)
 
     if args.json and payload is not None:
-        print(json.dumps(payload, indent=2))
-
-    # Passive update notification (never fails). Skipped after --purge so we
-    # don't immediately recreate <backup_root>/cache/update_check.json inside
-    # the directory we just deleted. Skipped after --upgrade as a safety guard
-    # in case the dispatch is later refactored to fall through. Skipped when
-    # `updates.check` is false, so no request goes to PyPI at all.
-    if (
-        not args.purge
-        and not args.upgrade
-        and not args.json
-        and load_update_settings(paths.get_backup_root()).check
-    ):
-        from claude_swap.update_check import check_for_update
-
-        msg = check_for_update(__version__)
-        if msg:
-            print(f"\n{muted(msg)}", file=sys.stderr)
+        print(json.dumps(bounded_json(payload), indent=2))
 
 
 if __name__ == "__main__":

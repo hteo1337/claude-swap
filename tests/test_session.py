@@ -4279,7 +4279,7 @@ class TestShareHistoryWindows:
         source, session_dir, mgr = win_history
         warned: list[str] = []
         monkeypatch.setattr(
-            session_mod, "warning", lambda msg, **_k: warned.append(msg)
+            session_mod, "warning", lambda template, *fields, **_k: warned.append(template.format(*fields))
         )
 
         mgr._resolve_share_history(None)  # the built-in default
@@ -4294,7 +4294,7 @@ class TestShareHistoryWindows:
         source, session_dir, mgr = win_history
         warned: list[str] = []
         monkeypatch.setattr(
-            session_mod, "warning", lambda msg, **_k: warned.append(msg)
+            session_mod, "warning", lambda template, *fields, **_k: warned.append(template.format(*fields))
         )
         _turn_sharing(mgr, "true")
 
@@ -4325,7 +4325,7 @@ class TestShareHistoryWindows:
         resolved twice: the default must still read as a default."""
         warned: list[str] = []
         monkeypatch.setattr(
-            session_mod, "warning", lambda msg, **_k: warned.append(msg)
+            session_mod, "warning", lambda template, *fields, **_k: warned.append(template.format(*fields))
         )
 
         launch()
@@ -4338,7 +4338,7 @@ class TestShareHistoryWindows:
     ):
         warned: list[str] = []
         monkeypatch.setattr(
-            session_mod, "warning", lambda msg, **_k: warned.append(msg)
+            session_mod, "warning", lambda template, *fields, **_k: warned.append(template.format(*fields))
         )
 
         launch(share_history=True)

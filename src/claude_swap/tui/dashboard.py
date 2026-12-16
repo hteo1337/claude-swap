@@ -25,6 +25,7 @@ from textual.binding import Binding
 from textual.screen import Screen
 from textual.widgets import Footer, ListView, Static
 
+from claude_swap.diagnostics import diagnostic_choice
 from claude_swap.models import AccountsSnapshot
 from claude_swap.tui.widgets import AccountItem, AccountsPanel, MenuItem
 
@@ -186,7 +187,7 @@ class DashboardScreen(Screen):
         elif action_id.startswith("theme:"):
             name = action_id.split(":", 1)[1]
             app.apply_theme(name)
-            app.notify(f"Theme: {name}")
+            app.notify("Theme: {}", diagnostic_choice(name, "dark", "light", "auto"))
             await self._pop_menu()
         elif action_id == "disable-menu":
             await self._push_menu("disable / enable", self._disable_entries())

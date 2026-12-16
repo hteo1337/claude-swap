@@ -14,6 +14,7 @@ from enum import Enum, auto
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from claude_swap.diagnostics import exception_summary
 from claude_swap.fsutil import atomic_write_text
 from claude_swap.usage_store import UsageEntry
 
@@ -38,14 +39,14 @@ def normalize_alias(name: str) -> str:
     if not normalized:
         raise ValueError("alias cannot be empty")
     if normalized.isdigit():
-        raise ValueError(f"alias '{name}' cannot be purely numeric (reserved for slot numbers)")
+        raise ValueError("alias cannot be purely numeric (reserved for slot numbers)")
     if normalized.startswith("-"):
         raise ValueError(
-            f"alias '{name}' cannot start with '-' (would be read as a command flag)"
+            "alias cannot start with '-' (would be read as a command flag)"
         )
     if not _ALIAS_RE.match(normalized):
         raise ValueError(
-            f"alias '{name}' may only contain letters, digits, '-', '_', and '.'"
+            "alias may only contain letters, digits, '-', '_', and '.'"
         )
     return normalized
 
@@ -88,18 +89,18 @@ def normalize_account_threshold(value: object) -> float:
         f"must be between {ACCOUNT_THRESHOLD_MIN:g} and {ACCOUNT_THRESHOLD_MAX:g}"
     )
     if isinstance(value, bool) or not isinstance(value, (int, float, str)):
-        raise ValueError(f"threshold {range_text}, got {value!r}")
+        raise ValueError(f"threshold {range_text}")
     if isinstance(value, str):
         try:
             pct = float(value.strip())
         except ValueError:
-            raise ValueError(f"threshold {range_text}, got {value!r}") from None
+            raise ValueError(f"threshold {range_text}") from None
     else:
         pct = float(value)
     # NaN fails every comparison and infinity passes the lower bound, so both
     # are rejected by name rather than left to the range test to catch by luck.
     if math.isnan(pct) or math.isinf(pct):
-        raise ValueError(f"threshold {range_text}, got {value!r}")
+        raise ValueError(f"threshold {range_text}")
     if not ACCOUNT_THRESHOLD_MIN <= pct <= ACCOUNT_THRESHOLD_MAX:
         raise ValueError(f"threshold {range_text}, got {pct:g}")
     return pct
@@ -317,9 +318,9 @@ class SwitchTransaction:
                         data["activeAccountNumber"] = int(self.original_account_num)
                         data["lastUpdated"] = get_timestamp()
                         switcher._write_json(switcher.sequence_file, data)
-                switcher._logger.info(f"Rolled back step: {step}")
+                switcher._logger.info('Rolled back step: %s', step)
             except Exception as e:
-                switcher._logger.error(f"Failed to rollback step {step}: {e}")
+                switcher._logger.error('Failed to rollback step %s: %s', step, exception_summary(e))
                 success = False
         return success
 

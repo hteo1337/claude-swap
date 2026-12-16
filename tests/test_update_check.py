@@ -14,9 +14,9 @@ from claude_swap.update_check import (
     FAILURE_TTL,
     _detect_install_method,
     _installed_version_on_disk,
-    check_for_update,
+    _upstream_check_for_update as check_for_update,
     held_back_release_notice,
-    run_self_upgrade,
+    _upstream_run_self_upgrade as run_self_upgrade,
 )
 
 
@@ -946,3 +946,16 @@ def test_upgrade_metadata_probe_runs_with_safe_path(probe):
         run.return_value.stdout = '{"version": "1.6.0", "source": null}'
         assert getattr(update_check, probe)() is not None
     assert run.call_args.args[0][:3] == [update_check.sys.executable, "-P", "-c"]
+
+
+def test_fork_update_entry_points_do_not_consult_upstream(monkeypatch, capsys):
+    from claude_swap import update_check
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("the managed fork must never enter the upstream updater")
+
+    monkeypatch.setattr(update_check, "_upstream_check_for_update", unexpected)
+    monkeypatch.setattr(update_check, "_upstream_run_self_upgrade", unexpected)
+    assert update_check.check_for_update("0.3.2") is None
+    assert update_check.run_self_upgrade("0.3.2") == 1
+    assert "qsw claude upgrade" in capsys.readouterr().err

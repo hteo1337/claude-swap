@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from claude_swap.diagnostics import authored_message
 from claude_swap import __version__
 from claude_swap import cli
 from claude_swap.credentials import ActiveCredentials
@@ -655,7 +656,7 @@ class TestCLI:
         # worst case: it survives reboots and shows nothing. See issue #310.
         self._service_harness(monkeypatch, ["cswap", "menubar", "--install-service"])
         monkeypatch.setattr(
-            "claude_swap.menubar.framework_build_warning", lambda *a: "3.14 draws nothing"
+            "claude_swap.menubar.framework_build_warning", lambda *a: authored_message("3.14 draws nothing")
         )
 
         with pytest.raises(SystemExit):
@@ -1053,7 +1054,7 @@ class TestCLI:
         monkeypatch.setattr(
             cli,
             "_menubar_extra_missing",
-            lambda: "The menu bar needs the 'menubar' extra. Install it with: x",
+            lambda: authored_message("The menu bar needs the 'menubar' extra. Install it with: x"),
         )
 
         with pytest.raises(SystemExit) as exc:
@@ -1190,27 +1191,39 @@ class TestCLI:
         assert "starts at login: yes" in capsys.readouterr().out
 
 
-class TestUpdateCheckSetting:
-    """The passive update hint honours `updates.check` in settings.json."""
+@pytest.mark.usefixtures("registry_dist")
+def test_fork_refuses_updates_even_with_registry_opt_in_and_cache(tmp_path, capsys):
+    from claude_swap import update_check
 
-    def _run_list(self, backup_root: Path) -> MagicMock:
-        check = MagicMock(return_value=None)
-        with patch("claude_swap.cli.ClaudeAccountSwitcher"), \
-             patch("claude_swap.paths.get_backup_root", return_value=backup_root), \
-             patch.object(sys, "argv", ["claude-swap", "--list"]), \
-             patch("os.geteuid", return_value=1000, create=True), \
-             patch("claude_swap.update_check.check_for_update", check):
+    root = tmp_path / "settings"
+    set_setting(root, "updates.check", "true")
+    cache_path = tmp_path / "update.json"
+    update_check.write_cache(cache_path, "99.0.0")
+
+    with patch("claude_swap.paths.get_backup_root", return_value=root), \
+         patch("claude_swap.paths.get_legacy_backup_root", return_value=root), \
+         patch("claude_swap.update_check.CACHE_PATH", cache_path), \
+         patch("claude_swap.cli.ClaudeAccountSwitcher") as switcher, \
+         patch("os.geteuid", return_value=1000, create=True), \
+         patch("claude_swap.update_check._detect_install_method", return_value="pipx") as detect, \
+         patch("claude_swap.update_check.urllib.request.urlopen") as network, \
+         patch("claude_swap.update_check.subprocess.run") as run:
+        run.return_value.returncode = 9
+        with patch.object(sys, "argv", ["cswap", "--list"]):
             cli.main()
-        return check
+        listed = capsys.readouterr()
+        switcher.reset_mock()
+        with patch.object(sys, "argv", ["cswap", "upgrade"]), pytest.raises(SystemExit) as exc:
+            cli.main()
+        upgrade = capsys.readouterr()
 
-    def test_checks_by_default(self, tmp_path: Path):
-        self._run_list(tmp_path).assert_called_once_with(__version__)
-
-    def test_setting_false_skips_the_check(self, tmp_path: Path):
-        from claude_swap.settings import set_setting
-
-        set_setting(tmp_path, "updates.check", "false")
-        self._run_list(tmp_path).assert_not_called()
+    assert "A newer version" not in listed.out + listed.err
+    assert exc.value.code == 1
+    assert "qsw claude upgrade" in upgrade.err
+    switcher.assert_not_called()
+    detect.assert_not_called()
+    network.assert_not_called()
+    run.assert_not_called()
 
 
 class TestCLICommands:
@@ -1505,7 +1518,7 @@ class TestRunCommand:
             ):
                 from claude_swap.exceptions import SessionError
 
-                raise SessionError("boom")
+                raise SessionError(authored_message("boom"))
 
         with patch("claude_swap.session.SessionManager", FailingSessionManager), \
              patch("claude_swap.cli.ClaudeAccountSwitcher",
@@ -1784,6 +1797,23 @@ class TestJsonOutputCli:
         assert out["modelSource"] == "cli"
         assert out["switched"] is True
 
+    def test_switch_json_redacts_invalid_stored_model(self, capsys):
+        from claude_swap.settings import AutoSwitchSettings
+
+        marker = "sk-ant-oat01-synthetic-switch-model-marker"
+        with patch("claude_swap.cli.ClaudeAccountSwitcher") as switcher_cls, \
+             patch.object(sys, "argv", ["claude-swap", "--switch", "--strategy", "best", "--json"]), \
+             patch("os.geteuid", return_value=1000, create=True), \
+             patch("claude_swap.settings.load_settings", return_value=AutoSwitchSettings(model=marker)), \
+             patch("claude_swap.update_check.check_for_update", return_value=None):
+            switcher_cls.return_value.switch.return_value = {"schemaVersion": 1, "switched": True}
+            cli.main()
+
+        output = capsys.readouterr()
+        assert marker not in output.out + output.err
+        assert json.loads(output.out)["models"] == ["<redacted>"]
+        assert json.loads(output.out)["modelSource"] == "autoswitch.model"
+
     def test_error_envelope_on_stdout_with_exit_1(self, capsys):
         from claude_swap.exceptions import ConfigError
 
@@ -1791,7 +1821,7 @@ class TestJsonOutputCli:
              patch.object(sys, "argv", ["claude-swap", "--status", "--json"]), \
              patch("os.geteuid", return_value=1000, create=True), \
              patch("claude_swap.update_check.check_for_update", return_value=None):
-            switcher_cls.return_value.status.side_effect = ConfigError("nope")
+            switcher_cls.return_value.status.side_effect = ConfigError(authored_message("nope"))
             with pytest.raises(SystemExit) as excinfo:
                 cli.main()
 
@@ -1800,6 +1830,89 @@ class TestJsonOutputCli:
         envelope = json.loads(captured.out)  # error went to stdout as JSON
         assert envelope["error"] == {"type": "ConfigError", "message": "nope"}
         assert captured.err == ""  # nothing on stderr in JSON mode
+
+
+@pytest.mark.parametrize("kind", ["oauth", "managed-key"])
+@pytest.mark.parametrize("json_output", [False, True])
+def test_forced_switch_failure_omits_raw_write_error(
+    temp_home, mock_claude_config, sample_sequence_data, monkeypatch, capsys,
+    kind, json_output,
+):
+    from claude_swap.models import Platform
+
+    switcher = ClaudeAccountSwitcher()
+    switcher.platform = Platform.LINUX
+    switcher._setup_directories()
+    switcher._write_json(switcher.sequence_file, sample_sequence_data)
+    target = "account2@example.com"
+    if kind == "oauth":
+        credentials = json.dumps({"claudeAiOauth": {"accessToken": "fake-oauth"}})
+        writer = "_write_active_credentials_file"
+        expected = "Failed to write credentials"
+    else:
+        credentials = "sk-ant-api03-fixture-only"
+        writer = "_update_global_config"
+        expected = "Failed to write managed API key"
+    switcher._write_account_credentials("2", target, credentials)
+    switcher._write_account_config("2", target, json.dumps({
+        "oauthAccount": {"emailAddress": target, "accountUuid": "uuid-2"},
+    }))
+
+    marker = "synthetic-write-error-marker"
+    fault = MagicMock(side_effect=OSError(marker))
+    monkeypatch.setattr(switcher._store, writer, fault)
+    monkeypatch.setattr(cli, "ClaudeAccountSwitcher", lambda **kwargs: switcher)
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
+    argv = ["cswap", "--switch-to", "2", "--force"]
+    if json_output:
+        argv.append("--json")
+    monkeypatch.setattr(sys, "argv", argv)
+    capsys.readouterr()
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+
+    assert exc.value.code == 1
+    fault.assert_called_once()
+    captured = capsys.readouterr()
+    if json_output:
+        assert captured.err == ""
+        failure = json.loads(captured.out)["error"]
+        assert failure["type"] == "CredentialWriteError"
+        message = failure["message"]
+    else:
+        assert captured.out == ""
+        message = captured.err
+    assert expected in message and "OSError" in message
+    assert marker not in captured.out + captured.err
+
+
+@pytest.mark.parametrize("field", ["version", "email", "number"])
+def test_malformed_import_does_not_render_rejected_credential_object(
+    temp_home, tmp_path, monkeypatch, capsys, field,
+):
+    from claude_swap.transfer import FORMAT_VERSION
+
+    marker = "synthetic-import-refresh-marker"
+    credential = {"claudeAiOauth": {"refreshToken": marker}}
+    row = {
+        "number": 2, "email": "target@example.com",
+        "config": {"oauthAccount": {"emailAddress": "target@example.com"}},
+        "credentials": credential,
+    }
+    envelope = {"version": FORMAT_VERSION, "accounts": [row]}
+    (envelope if field == "version" else row)[field] = credential
+    source = tmp_path / "import.json"
+    source.write_text(json.dumps(envelope), encoding="utf-8")
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(sys, "argv", ["cswap", "import", str(source)])
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    assert marker not in captured.err + captured.out
+    assert "Error:" in captured.err
 
 
 class TestAutoCommand:
@@ -2018,7 +2131,7 @@ class TestAutoCommand:
         from claude_swap.exceptions import ConfigError
 
         with patch("claude_swap.cli.ClaudeAccountSwitcher",
-                   side_effect=ConfigError("nope")), \
+                   side_effect=ConfigError(authored_message("nope"))), \
              patch.object(sys, "argv", ["claude-swap", "auto", "--once"]):
             with pytest.raises(SystemExit) as excinfo:
                 cli.main()
@@ -2159,7 +2272,7 @@ class TestDesktopCommand:
         with self._opened(started=True):
             cli._desktop_command(["2"])
         assert (
-            "Last signed in as Account-1 (home@x.com), not work@co.com"
+            "Last signed in as Account-1 (h***@x***), not w***@c***"
             in capsys.readouterr().out
         )
 
@@ -2177,7 +2290,7 @@ class TestDesktopCommand:
             cli._desktop_command(["9"])
         assert exc.value.code == 1
         with patch.object(
-            desktop, "open_window", side_effect=desktop.DesktopError("no app")
+            desktop, "open_window", side_effect=desktop.DesktopError(authored_message("no app"))
         ):
             with pytest.raises(SystemExit) as exc:
                 cli._desktop_command(["2"])
@@ -2794,7 +2907,7 @@ class TestRunAutoResolve:
         assert calls == []
         captured = capsys.readouterr()
         assert captured.out == ""
-        assert "Error: Mapped account ghost@co.com no longer exists" in captured.err
+        assert "Error: Mapped account g***@c*** no longer exists" in captured.err
         assert "--require-session" in captured.err
         assert "Pass an account" in captured.err
         assert "cswap map" in captured.err
@@ -2970,7 +3083,7 @@ class TestRcCommand:
         ("typed", "message"),
         [
             ("2 laptop -n desk", "the name is given twice"),
-            ("2 my laptop", "unexpected argument: laptop"),
+            ("2 my laptop", "unexpected positional argument"),
             # `--debug` is ours and takes no value. Claude's goes after `--`.
             ("2 --debug=api", "--debug"),
         ],
@@ -3353,3 +3466,81 @@ class TestPersonAtTerminal:
         args = cli.argparse.Namespace(json=False, menubar=False)
         with patch.object(sys.stdin, "isatty", side_effect=ValueError("closed")):
             assert cli._person_at_terminal(args) is False
+
+
+def test_malformed_slot_reports_the_option_without_the_value(monkeypatch, capsys):
+    marker = "sk-ant-oat01-synthetic-argument-marker"
+    monkeypatch.setattr(sys, "argv", ["cswap", "add-token", "synthetic-token", "--slot", marker])
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+
+    assert exc.value.code == 2
+    stderr = capsys.readouterr().err
+    assert marker not in stderr
+    assert "--slot" in stderr and "integer" in stderr
+
+
+def test_config_subparser_redacts_unrecognized_arguments(monkeypatch, capsys):
+    marker = "sk-ant-oat01-synthetic-config-argument-marker"
+    monkeypatch.setattr(sys, "argv", ["cswap", "config", "list", marker])
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+
+    assert exc.value.code == 2
+    assert marker not in capsys.readouterr().err
+
+
+def test_unclaimed_missing_id_does_not_render_rejected_input(temp_home, monkeypatch, capsys):
+    marker = "sk-ant-oat01-synthetic-missing-stash-marker"
+    monkeypatch.setattr("os.geteuid", lambda: 1000, raising=False)
+
+    with pytest.raises(SystemExit) as exc:
+        cli._unclaimed_command(["--purge", marker])
+
+    assert exc.value.code == 1
+    text = capsys.readouterr().err
+    assert "no unclaimed entry" in text
+    assert marker not in text
+
+
+def test_unclaimed_manifest_does_not_render_rejected_reason_or_slot(temp_home, monkeypatch, capsys):
+    marker = "sk-ant-oat01-synthetic-stash-manifest-marker"
+    monkeypatch.setattr("os.geteuid", lambda: 1000, raising=False)
+    switcher = ClaudeAccountSwitcher()
+    entry_id = switcher._store._write_unclaimed_credential(
+        "", {"reason": marker, "configSlot": marker},
+    )
+
+    cli._unclaimed_command([])
+
+    text = capsys.readouterr().out
+    assert entry_id in text
+    assert marker not in text
+    assert "unknown reason" in text
+
+
+@pytest.mark.parametrize(("verb", "function"), [
+    ("list", "list_accounts"), ("status", "status"), ("switch", "switch"),
+])
+def test_summary_json_applies_output_boundary(verb, function, monkeypatch, capsys):
+    marker = "sk-ant-oat01-synthetic-cli-json-summary-marker"
+    account = {"number": 2, "email": "valid@example.com", "organizationName": "O’Reilly – Example GmbH"}
+    result = {
+        "list": {"accounts": [account]},
+        "status": {"active": account},
+        "switch": {"to": account, "warnings": [marker]},
+    }[verb]
+    result.update(schemaVersion=1, warnings=[marker])
+    switcher = MagicMock()
+    getattr(switcher, function).return_value = result
+    monkeypatch.setattr(cli, "ClaudeAccountSwitcher", lambda **kwargs: switcher)
+    monkeypatch.setattr(sys, "argv", ["cswap", verb, "--json"])
+
+    cli.main()
+
+    output = capsys.readouterr()
+    assert marker not in output.out + output.err
+    assert "valid@example.com" in output.out
+    assert json.loads(output.out)["schemaVersion"] == 1

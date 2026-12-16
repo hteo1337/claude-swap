@@ -13,6 +13,7 @@ from unittest.mock import patch
 import pytest
 
 from claude_swap import signin
+from claude_swap.diagnostics import authored_message
 from claude_swap.exceptions import (
     ConfigError,
     SignInError,
@@ -236,7 +237,7 @@ def test_the_instruction_names_the_account_being_signed_in_again(
 def test_a_sign_in_as_another_address_than_asked_stores_nothing(temp_home: Path):
     s = _switcher(temp_home)
 
-    with pytest.raises(SignInError, match="not c@example.com") as e:
+    with pytest.raises(SignInError, match=r"not c\*\*\*@e\*\*\*") as e:
         _login(s, _sign_in(*B), email="c@example.com")
 
     assert "private window" in str(e.value)
@@ -303,10 +304,10 @@ def test_naming_an_account_and_signing_in_as_another_stores_nothing(
     """Neither the named slot nor a new one: the person asked for account 2."""
     s = _switcher(temp_home, stored=((1, A), (2, B)))
 
-    with pytest.raises(SignInError, match="Account 2 is b@example.com") as e:
+    with pytest.raises(SignInError, match=r"Account 2 is b\*\*\*@e\*\*\*") as e:
         _login(s, _sign_in(*C), "2")
 
-    assert "c@example.com" in str(e.value)
+    assert "c***@e***" in str(e.value)
     assert s._read_account_credentials("2", "b@example.com") == _creds("old2")
     assert list(s._get_sequence_data()["accounts"]) == ["1", "2"]
 
@@ -371,7 +372,7 @@ def test_a_slot_that_changed_hands_during_the_sign_in_is_not_replaced(
         return _sign_in(*C)
 
     with patch("claude_swap.signin.run", side_effect=swap_then_return):
-        with pytest.raises(SignInError, match="Account 2 is b@example.com"):
+        with pytest.raises(SignInError, match=r"Account 2 is b\*\*\*@e\*\*\*"):
             s.login_account("2")
 
     assert s._read_account_credentials("2", "c@example.com") == _creds("old3")
@@ -446,7 +447,7 @@ def test_renewing_the_live_account_rewrites_the_live_login_from_the_slot(
         # The slot already holds the new login when the activation reads it.
         seen["slot"] = s._read_account_credentials("1", "a@example.com")
         seen["call"] = (target, identity, current, kwargs)
-        warnings_out.append("the old login could not be kept")
+        warnings_out.append(authored_message("the old login could not be kept"))
 
     with patch.object(s, "_activate_stored_login", side_effect=activate):
         _login(s, _sign_in(*A), "1")
@@ -501,7 +502,8 @@ def test_a_failed_activation_says_the_slot_was_updated_and_what_to_run(
         with pytest.raises(SwitchError, match="cswap switch 1 --force") as e:
             _login(s, _sign_in(*A), "1")
 
-    assert "busy." in str(e.value)
+    assert "SwitchError" in str(e.value)
+    assert "busy." not in str(e.value)
     assert s._read_account_credentials("1", "a@example.com") == _creds("new")
 
 
@@ -587,13 +589,15 @@ def test_a_roster_write_that_fails_while_renewing_the_live_account(
         return write_json(path, data, *args, **kwargs)
 
     expected = OSError if failing_write == 1 else SwitchError
+    summary = "disk full" if failing_write == 1 else "OSError"
     with patch.object(s, "_write_json", side_effect=flaky):
-        with pytest.raises(expected, match="disk full") as e:
+        with pytest.raises(expected, match=summary) as e:
             _login(s, _sign_in(*A), "1")
 
     assert s._read_account_credentials("1", "a@example.com") == _creds(slot_after)
     assert s._read_active_credentials().value == _creds("live-old")
     if failing_write == 2:
+        assert "disk full" not in str(e.value)
         assert "stored login was updated" in str(e.value)
         assert "cswap switch 1 --force" in str(e.value)
 
