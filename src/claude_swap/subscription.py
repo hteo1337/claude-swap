@@ -137,7 +137,7 @@ def fetch_plan(access_token: str, timeout: float = 5.0) -> PlanFetch:
         with oauth.open_no_redirect(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode())
     except Exception as e:  # noqa: BLE001 — display-only; never let it surface
-        _logger.debug("Plan fetch failed: %r", e)
+        _logger.debug("Plan fetch failed: %s", type(e).__name__)
         _kind, retry_after_s = oauth._classify_usage_error(e)
         return PlanFetch(retry_after_s=retry_after_s)
     organization = data.get("organization") if isinstance(data, dict) else None
