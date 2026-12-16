@@ -442,10 +442,22 @@ def _read_raw(path: Path) -> dict:
     return _overlay(_read_file(path), _read_file(path.with_name(LOCAL_SETTINGS_FILENAME)))
 
 
+def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("settings file contains duplicate JSON keys")
+        result[key] = value
+    return result
+
+
 def _read_file(path: Path, *, strict: bool = False) -> dict:
     try:
         text = path.read_text(encoding="utf-8")
-        raw = json.loads(text if strict else text.strip() or "{}")
+        if strict:
+            raw = json.loads(text, object_pairs_hook=_unique_json_object)
+        else:
+            raw = json.loads(text.strip() or "{}")
     except FileNotFoundError:
         if strict:
             raise

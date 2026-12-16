@@ -378,9 +378,13 @@ def _install_origin() -> tuple[bool, dict | None]:
     Installed wheels record their dist-info files in RECORD. A registry
     install has no direct_url.json on disk or in RECORD. read_text alone
     cannot establish absence: importlib also returns None for unreadable
-    metadata. An unrecognised or unverifiable install cannot update itself.
+    metadata. The selected METADATA and its RECORD entry must identify the
+    running build. An unrecognised or unverifiable install cannot update itself.
     """
+    from email.parser import Parser
     from importlib import metadata
+
+    from claude_swap import __version__
 
     try:
         dist = metadata.distribution("claude-swap")
@@ -402,9 +406,31 @@ def _install_origin() -> tuple[bool, dict | None]:
         )
         direct_url_path = meta.with_name("direct_url.json")
         if (
-            meta.with_name("RECORD") not in files
+            meta.parent != Path(f"claude_swap-{__version__}.dist-info")
+            or meta.with_name("RECORD") not in files
             or direct_url_path in files
-            or not dist.locate_file(meta).is_file()
+        ):
+            return False, None
+
+        metadata_path = dist.locate_file(meta)
+        selected_metadata = dist.read_text("METADATA")
+        if (
+            not selected_metadata
+            or not metadata_path.is_file()
+            or metadata_path.read_text(encoding="utf-8") != selected_metadata
+        ):
+            return False, None
+        headers = Parser().parsestr(selected_metadata, headersonly=True)
+        names = headers.get_all("Name", [])
+        versions = headers.get_all("Version", [])
+        formats = headers.get_all("Metadata-Version", [])
+        if (
+            headers.defects
+            or len(formats) != 1
+            or not re.fullmatch(r"[0-9]+\.[0-9]+", formats[0])
+            or len(names) != 1
+            or re.sub(r"[-_.]+", "-", names[0]).lower() != "claude-swap"
+            or versions != [__version__]
         ):
             return False, None
         try:

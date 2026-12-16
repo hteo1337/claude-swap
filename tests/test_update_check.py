@@ -1043,6 +1043,60 @@ def test_unconfirmed_origin_refuses_update(registry_dist, origin, capsys):
     assert "Registry install could not be verified" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("damage", [
+    "empty", "malformed", "wrong-name", "wrong-version", "foreign-record",
+])
+def test_unverifiable_registry_identity_blocks_both_update_paths(
+    registry_dist, damage, tmp_path, monkeypatch, capsys,
+):
+    metadata = registry_dist / "METADATA"
+    original = metadata.read_text(encoding="utf-8")
+    if damage == "foreign-record":
+        foreign = registry_dist.with_name("another_distribution-1.0.dist-info")
+        foreign.mkdir()
+        (foreign / "METADATA").write_text(original, encoding="utf-8")
+        record = f"{foreign.name}/METADATA,,\n{foreign.name}/RECORD,,\n"
+        (foreign / "RECORD").write_text(record, encoding="utf-8")
+        (registry_dist / "RECORD").write_text(record, encoding="utf-8")
+    else:
+        replacement = {
+            "empty": "",
+            "malformed": "invalid header\n" + original,
+            "wrong-name": original.replace("Name: claude-swap", "Name: another-distribution"),
+            "wrong-version": original.replace(
+                original.splitlines()[2], "Version: 0.0.0",
+            ),
+        }[damage]
+        assert replacement != original
+        metadata.write_text(replacement, encoding="utf-8")
+
+    monkeypatch.setattr("claude_swap.update_check.CACHE_PATH", tmp_path / "updates.json")
+    with patch("claude_swap.update_check._detect_install_method", return_value="pipx") as detect, \
+         patch("claude_swap.update_check.urllib.request.urlopen", return_value=_make_pypi_response("9.0.0")) as network, \
+         patch("claude_swap.update_check.subprocess.run") as run:
+        run.return_value.returncode = 9
+        hint = check_for_update("0.3.2")
+        upgrade_status = run_self_upgrade("0.3.2")
+
+    assert (hint, upgrade_status) == (None, 1)
+    assert "Registry install could not be verified" in capsys.readouterr().err
+    detect.assert_not_called()
+    network.assert_not_called()
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("document", [
+    '{"updates": {"check": false, "check": true}}',
+    '{"updates": {"check": false}, "updates": {"check": true}}',
+])
+def test_duplicate_update_keys_block_both_update_paths(tmp_path, capsys, document):
+    current = tmp_path / "current"
+    current.mkdir()
+    (current / "settings.json").write_text(document, encoding="utf-8")
+    for gate in ("passive", "upgrade"):
+        _assert_updates_blocked(gate, tmp_path / "legacy", current, capsys)
+
+
 @pytest.mark.parametrize("installer", ["uv", "pipx"])
 def test_false_update_setting_refuses_explicit_upgrade(tmp_path, capsys, installer):
     from claude_swap.settings import set_setting

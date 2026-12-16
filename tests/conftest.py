@@ -1082,9 +1082,14 @@ def registry_dist(monkeypatch, tmp_path):
     """Provide an installed-wheel RECORD with no direct URL."""
     from importlib import metadata
 
-    info = tmp_path / "claude_swap-1.6.0.dist-info"
+    from claude_swap import __version__
+
+    info = tmp_path / f"claude_swap-{__version__}.dist-info"
     info.mkdir()
-    (info / "METADATA").write_text("Name: claude-swap\nVersion: 1.6.0\n", encoding="utf-8")
+    (info / "METADATA").write_text(
+        f"Metadata-Version: 2.4\nName: claude-swap\nVersion: {__version__}\n",
+        encoding="utf-8",
+    )
     (info / "RECORD").write_text(
         f"{info.name}/METADATA,,\n{info.name}/RECORD,,\n", encoding="utf-8"
     )
