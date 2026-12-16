@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 from claude_swap.diagnostics import (
     authored_message,
     diagnostic_choice,
+    diagnostic_data,
     diagnostic_id,
     diagnostic_ids,
     diagnostic_json_type,
@@ -5793,9 +5794,9 @@ class ClaudeAccountSwitcher:
         if not folder.exists():
             return None
         size_mb = desktop.folder_size(folder) / 1_000_000
-        return (
-            f"Its Claude Desktop folder ({size_mb:.0f} MB) is deleted too: "
-            "that window's sign-in and its list of conversations."
+        return authored_message(
+            "Its Claude Desktop folder ({:.0f} MB) is deleted too: "
+            "that window's sign-in and its list of conversations.", size_mb,
         )
 
     def desktop_last_account(self, account_num: str) -> str | None:
@@ -7653,10 +7654,11 @@ class ClaudeAccountSwitcher:
                 other = by_fp.get(fp)
                 if other:
                     out.append(
-                        f"Account-{other} and Account-{snum} hold the same "
-                        f"credential ({email}) — one slot's backup was "
-                        "overwritten. Sign the missing account in again: "
-                        "cswap login N"
+                        authored_message(
+                            "Account-{} and Account-{} hold the same credential ({}) — one slot's "
+                            'backup was overwritten. Sign the missing account in again: cswap login N',
+                            diagnostic_id(other), diagnostic_id(snum), diagnostic_id(email, email=True),
+                        )
                     )
                 else:
                     by_fp[fp] = snum
@@ -7666,8 +7668,11 @@ class ClaudeAccountSwitcher:
                 other = by_identity.get(key)
                 if other and other != snum:
                     out.append(
-                        f"Account-{other} and Account-{snum} both authenticate "
-                        f"as {email} — remove or re-login one of them."
+                        authored_message(
+                            'Account-{} and Account-{} both authenticate as {} — remove or re-login '
+                            'one of them.',
+                            diagnostic_id(other), diagnostic_id(snum), diagnostic_id(email, email=True),
+                        )
                     )
                 elif not other:
                     by_identity[key] = snum
@@ -7731,10 +7736,12 @@ class ClaudeAccountSwitcher:
                     and abs(d7_ts - o_d7_ts) <= _LOCKSTEP_RESET_TOLERANCE_S
                 ):
                     out.append(
-                        f"Account-{other} and Account-{snum} report identical "
-                        "usage and matching reset times — they may be the "
-                        "same account (issue #117). If it persists, sign "
-                        "the missing account in again: cswap login N"
+                        authored_message(
+                            'Account-{} and Account-{} report identical usage and matching reset times'
+                            ' — they may be the same account (issue #117). If it persists, sign the '
+                            'missing account in again: cswap login N',
+                            diagnostic_id(other), diagnostic_id(snum),
+                        )
                     )
                     break
         return out
@@ -8181,10 +8188,10 @@ class ClaudeAccountSwitcher:
         switched = from_ref != to_ref
         if switched:
             reason = "switched"
-            message = f"Switched to Account-{to_ref['number']} ({to_ref['email']})"
+            message = authored_message("Switched to Account-{} ({})", diagnostic_id(to_ref["number"]), diagnostic_id(to_ref["email"], email=True))
         else:
             reason = "already-active"
-            message = f"Already on Account-{to_ref['number']} ({to_ref['email']})"
+            message = authored_message("Already on Account-{} ({})", diagnostic_id(to_ref["number"]), diagnostic_id(to_ref["email"], email=True))
         return {
             "schemaVersion": SCHEMA_VERSION,
             "switched": switched,
@@ -8302,7 +8309,10 @@ class ClaudeAccountSwitcher:
                         f"cswap --add-account --slot {target})"
                     )
                 if json_output:
-                    warnings.append(f"Skipped Account-{target} {reason}")
+                    warnings.append(authored_message(
+                        'Skipped Account-{} {}',
+                        diagnostic_id(target), diagnostic_choice(reason, "(disabled)", "(no stored credentials/config)"),
+                    ))
                 else:
                     print(f"{accent('Skipping')} Account-{target} {console_reason}")
                 fallback = next(
@@ -8348,7 +8358,7 @@ class ClaudeAccountSwitcher:
                     reason="unmanaged-account",
                     from_ref=ref,
                     to_ref=ref,
-                    message="Active account is not managed; run cswap --add-account",
+                    message=authored_message("Active account is not managed; run cswap --add-account"),
                 )
             print(f"{accent('Notice:')} Active account '{current_email}' was not managed.")
             self.add_account()
@@ -8385,7 +8395,7 @@ class ClaudeAccountSwitcher:
                         account_ref(int(current_num), current_email)
                         if current_num else None
                     ),
-                    message="Only one account is managed. Add more accounts to switch between.",
+                    message=authored_message("Only one account is managed. Add more accounts to switch between."),
                 )
             print(dimmed("Only one account is managed. Add more accounts to switch between."))
             return None
@@ -8414,9 +8424,9 @@ class ClaudeAccountSwitcher:
                     return self._switch_noop(
                         strategy=strategy_label, reason="usage-unavailable",
                         to_ref=current_ref, warnings=warnings,
-                        message=(
-                            f"Current account usage is unavailable — staying on "
-                            f"Account-{current_num}."
+                        message=authored_message(
+                            'Current account usage is unavailable — staying on Account-{}.',
+                            diagnostic_id(current_num),
                         ),
                     )
                 print(dimmed(
@@ -8429,9 +8439,9 @@ class ClaudeAccountSwitcher:
                     return self._switch_noop(
                         strategy=strategy_label, reason="usage-unavailable",
                         to_ref=current_ref, warnings=warnings,
-                        message=(
-                            f"No other account has usage data to compare — staying "
-                            f"on Account-{current_num}."
+                        message=authored_message(
+                            'No other account has usage data to compare — staying on Account-{}.',
+                            diagnostic_id(current_num),
                         ),
                     )
                 print(dimmed(
@@ -8444,9 +8454,10 @@ class ClaudeAccountSwitcher:
                     return self._switch_noop(
                         strategy=strategy_label, reason="usage-unavailable",
                         to_ref=current_ref, warnings=warnings,
-                        message=(
-                            f"No account with known usage has more remaining quota; "
-                            f"some usage is unavailable — staying on Account-{current_num}."
+                        message=authored_message(
+                            'No account with known usage has more remaining quota; some usage is '
+                            'unavailable — staying on Account-{}.',
+                            diagnostic_id(current_num),
                         ),
                     )
                 print(dimmed(
@@ -8459,9 +8470,9 @@ class ClaudeAccountSwitcher:
                     return self._switch_noop(
                         strategy=strategy_label, reason="already-best",
                         to_ref=current_ref, warnings=warnings,
-                        message=(
-                            f"Already on the account with the most remaining quota "
-                            f"(Account-{current_num})."
+                        message=authored_message(
+                            'Already on the account with the most remaining quota (Account-{}).',
+                            diagnostic_id(current_num),
                         ),
                     )
                 print(
@@ -8476,9 +8487,9 @@ class ClaudeAccountSwitcher:
                     return self._switch_noop(
                         strategy=strategy_label, reason="candidates-exhausted",
                         to_ref=current_ref, warnings=warnings,
-                        message=(
-                            f"All accounts are at their {limits_label} — staying on "
-                            f"Account-{current_num}."
+                        message=authored_message(
+                            'All accounts are at their {} — staying on Account-{}.',
+                            limits_label, diagnostic_id(current_num),
                         ),
                     )
                 warning(
@@ -8515,14 +8526,20 @@ class ClaudeAccountSwitcher:
             candidate = str(sequence[(current_index + offset) % len(sequence)])
             if self._disabled_from_data(data, candidate):
                 if json_output:
-                    warnings.append(f"Skipped Account-{candidate} (disabled)")
+                    warnings.append(authored_message(
+                        'Skipped Account-{} (disabled)',
+                        diagnostic_id(candidate),
+                    ))
                 else:
                     print(f"{accent('Skipping')} Account-{candidate} (disabled)")
                 continue
             if not self._account_is_switchable(candidate):
                 if json_output:
                     warnings.append(
-                        f"Skipped Account-{candidate} (no stored credentials/config)"
+                        authored_message(
+                            'Skipped Account-{} (no stored credentials/config)',
+                            diagnostic_id(candidate),
+                        )
                     )
                 else:
                     print(
@@ -8550,7 +8567,10 @@ class ClaudeAccountSwitcher:
                             label = "/".join(at)
                     if json_output:
                         warnings.append(
-                            f"Skipped Account-{candidate} (at {label} limit)"
+                            authored_message(
+                                'Skipped Account-{} (at {} limit)',
+                                diagnostic_id(candidate), diagnostic_data(label, limit=64),
+                            )
                         )
                     else:
                         print(f"{accent('Skipping')} Account-{candidate} (at {label} limit)")
@@ -8568,9 +8588,9 @@ class ClaudeAccountSwitcher:
                 return self._switch_noop(
                     strategy=strategy_label, reason="candidates-exhausted",
                     to_ref=current_ref, warnings=warnings,
-                    message=(
-                        f"All other accounts are at their {limits_label} — staying on "
-                        f"Account-{current_num}."
+                    message=authored_message(
+                        'All other accounts are at their {} — staying on Account-{}.',
+                        limits_label, diagnostic_id(current_num),
                     ),
                 )
             warning(
@@ -8583,7 +8603,7 @@ class ClaudeAccountSwitcher:
                 return self._switch_noop(
                     strategy=strategy_label, reason="no-valid-target",
                     to_ref=current_ref, warnings=warnings,
-                    message="No other accounts have valid stored credentials/config.",
+                    message=authored_message("No other accounts have valid stored credentials/config."),
                 )
             print(dimmed(
                 "No other accounts have valid stored credentials/config.\n"
@@ -8611,7 +8631,10 @@ class ClaudeAccountSwitcher:
                         from_ref=current_ref,
                         to_ref=current_ref,
                         warnings=warnings,
-                        message=f"Already on Account-{next_account} ({current_email})",
+                        message=authored_message(
+                            'Already on Account-{} ({})',
+                            diagnostic_id(next_account), diagnostic_id(current_email, email=True),
+                        ),
                     )
                 print(
                     f"{accent('Already on')} Account-{next_account} ({current_email})"
@@ -8729,7 +8752,10 @@ class ClaudeAccountSwitcher:
                         reason="already-active",
                         from_ref=ref,
                         to_ref=ref,
-                        message=f"Already on Account-{target_account} ({email})",
+                        message=authored_message(
+                            'Already on Account-{} ({})',
+                            diagnostic_id(target_account), diagnostic_id(email, email=True),
+                        ),
                     )
 
         op = self._perform_switch(

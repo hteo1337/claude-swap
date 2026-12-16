@@ -16,7 +16,14 @@ _OUTPUT_NAMES = {
     "critical", "debug", "echo", "error", "exception", "info", "log",
     "notify", "notification", "alert", "print", "warn", "warning",
 }
-_SAFE_RENDERERS = {"exception_summary", "public_error_message", "error_envelope"}
+_SAFE_RENDERERS = {
+    "exception_summary", "public_error_message", "error_envelope", "rendered_diagnostic",
+}
+_DISPLAY_SINKS = {
+    "alert", "ConfirmModal", "error", "notification", "notify", "OutputModal",
+    "print_error", "print_warning", "warning",
+}
+_RENDERED_ARGUMENTS = _SAFE_RENDERERS | {"authored_message"}
 _APP_ERRORS = {
     "AccountNotFoundError", "ClaudeCodeLockTimeout", "ClaudeSwitchError",
     "ConfigError", "CredentialError", "CredentialReadError", "CredentialWriteError",
@@ -58,14 +65,19 @@ def _diagnostic_issues(tree, name):
             expressions = [node.exc]
         elif isinstance(node, ast.Call):
             called = _name(node.func)
-            logger_error = (
-                called == "error" and isinstance(node.func, ast.Attribute)
-                and _name(node.func.value) in {"logger", "_logger"}
-            )
-            if called in TEMPLATE_SINKS or logger_error:
-                index = 1 if called == "log" else 0
-                arg = node.args[index] if len(node.args) > index else None
-                if not (isinstance(arg, ast.Constant) and type(arg.value) is str):
+            receiver = _name(node.func.value) if isinstance(node.func, ast.Attribute) else ""
+            if called in TEMPLATE_SINKS and receiver != "parser":
+                index = {"log": 1, "notification": 2}.get(called, 0)
+                named = "message" if called in {"alert", "notify"} else None
+                arg = next((kw.value for kw in node.keywords if kw.arg == named), None) if named else None
+                if arg is None and len(node.args) > index:
+                    arg = node.args[index]
+                literal = isinstance(arg, ast.Constant) and type(arg.value) is str
+                rendered = (
+                    called in _DISPLAY_SINKS and receiver not in {"logger", "_logger"}
+                    and isinstance(arg, ast.Call) and _name(arg.func) in _RENDERED_ARGUMENTS
+                )
+                if not (literal or rendered):
                     yield node.lineno, "diagnostic template is not a source literal"
             if called == "authored_message":
                 if not node.args or not (
@@ -154,3 +166,15 @@ def test_ast_check_requires_literal_log_and_warning_templates(call):
 ])
 def test_diagnostic_ids_only_show_known_shapes(value, email, expected):
     assert diagnostic_id(value, email=email) == expected
+
+
+@pytest.mark.parametrize("call", [
+    "error(text)",
+    "self.notify(f'{value}')",
+    "notification('app', 'Title', text)",
+    "alert(title='Title', message=''.join(parts))",
+    "ConfirmModal(text)",
+])
+def test_ast_check_requires_provenance_at_printer_and_gui_sinks(call):
+    issues = _diagnostic_issues(ast.parse(call), "example.py")
+    assert any("template is not a source literal" in reason for _, reason in issues)

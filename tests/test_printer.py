@@ -330,6 +330,20 @@ def test_warning_rejects_dynamic_templates_and_raw_string_arguments(capsys):
     printer.warning(joined)
     printer.warning("Safe template: {}", marker)
     printed = capsys.readouterr().out
-    assert "Diagnostic warning omitted" in printed
+    assert "Diagnostic message omitted" in printed
     assert "Safe template: <redacted>" in printed
     assert marker not in printed
+
+
+def test_error_requires_renderer_provenance(capsys):
+    from claude_swap.diagnostics import authored_message
+
+    marker = "sk-ant-oat01-synthetic-error-printer-marker"
+    printer.error(" ".join(("Rejected", marker)))
+    printer.error("Rejected: {}", marker)
+    printer.error(authored_message("Retry from a terminal"))
+    err = capsys.readouterr().err
+    assert marker not in err
+    assert "Diagnostic message omitted" in err
+    assert "Rejected: <redacted>" in err
+    assert "Retry from a terminal" in err

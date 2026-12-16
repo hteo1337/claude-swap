@@ -18,10 +18,11 @@ from claude_swap.diagnostics import (
     exception_summary,
     public_error_message,
     diagnostic_choice,
+    diagnostic_stash_id,
 )
 from claude_swap import __version__, paths, printer
 from claude_swap.exceptions import ClaudeSwitchError, ConfigError, SessionError
-from claude_swap.json_output import error_envelope
+from claude_swap.json_output import bounded_json, error_envelope
 from claude_swap.models import (
     ACCOUNT_PRIORITY_MAX,
     ACCOUNT_THRESHOLD_MAX,
@@ -438,7 +439,7 @@ def _run_launch(args: argparse.Namespace, tail: list[str]) -> None:
             )
         manager.exec_default(tail)
     except Exception as e:
-        error(f"Error: {public_error_message(e)}")
+        error("Error: {}", public_error_message(e))
         sys.exit(1)
     except KeyboardInterrupt:
         print(f"\n{dimmed('Operation cancelled')}")
@@ -536,7 +537,7 @@ Examples:
         else:
             print(f"{accent('Mapped')} {shown} → Account-{account_num} ({email})")
     except Exception as e:
-        error(f"Error: {public_error_message(e)}")
+        error("Error: {}", public_error_message(e))
         sys.exit(1)
     except KeyboardInterrupt:
         print(f"\n{dimmed('Operation cancelled')}")
@@ -572,7 +573,7 @@ def _unmap_command(argv: list[str]) -> None:
         else:
             print(dimmed(f"No mapping for {shown}"))
     except Exception as e:
-        error(f"Error: {public_error_message(e)}")
+        error("Error: {}", public_error_message(e))
         sys.exit(1)
     except KeyboardInterrupt:
         print(f"\n{dimmed('Operation cancelled')}")
@@ -629,7 +630,7 @@ def _tokens_command(argv: list[str]) -> None:
     listed = prompts[-args.limit:] if args.limit > 0 else []
 
     if args.json:
-        print(json.dumps(_tokens_json(hours, totals, listed), indent=2))
+        print(json.dumps(bounded_json(_tokens_json(hours, totals, listed)), indent=2))
     else:
         _print_tokens_report(hours, totals, listed)
 
@@ -803,22 +804,35 @@ def _unclaimed_command(argv: list[str]) -> None:
         entries = switcher.list_unclaimed_credentials()
 
         if args.purge:
-            if args.purge not in entries:
-                error(f"Error: no unclaimed entry {args.purge}")
+            purge_id = diagnostic_stash_id(args.purge)
+            if purge_id == "<invalid id>" or args.purge not in entries:
+                error("Error: no unclaimed entry matches the supplied ID.")
                 sys.exit(1)
             switcher._store._remove_unclaimed_credential(args.purge)
-            print(f"{accent('Purged')} {args.purge}")
+            print(authored_message("Purged {}", purge_id))
             return
 
         if not entries:
             print(dimmed("No unclaimed credential entries"))
             return
         for entry_id, meta in sorted(entries.items()):
-            slot = meta.get("configSlot") or "?"
-            reason = meta.get("reason") or "orphaned (no manifest row)"
-            print(f"{entry_id}  slot {slot}  {reason}")
+            slot = meta.get("configSlot")
+            reason = meta.get("reason")
+            if reason is None:
+                label = authored_message("orphaned (no manifest row)")
+            else:
+                label = diagnostic_choice(
+                    reason, "alien", "foreign", "known-foreign", "api-key-mismatch",
+                    "displaced-live-login", "consume-gate-store-unreadable",
+                    "consume-gate-slot-removed", "consume-gate-cas-conflict",
+                    "consume-gate-persist-lock-failed", "consume-gate-persist-failed",
+                ) or authored_message("unknown reason")
+            print(authored_message(
+                "{}  slot {}  {}", diagnostic_stash_id(entry_id),
+                diagnostic_id(slot) if slot is not None else authored_message("?"), label,
+            ))
     except Exception as e:
-        error(f"Error: {public_error_message(e)}")
+        error("Error: {}", public_error_message(e))
         sys.exit(1)
     except KeyboardInterrupt:
         print(f"\n{dimmed('Operation cancelled')}")
@@ -931,7 +945,7 @@ Examples:
             if last:
                 warning('{}', _desktop_other_account_note(switcher, email, last))
     except Exception as e:
-        error(f"Error: {public_error_message(e)}")
+        error("Error: {}", public_error_message(e))
         sys.exit(1)
     except KeyboardInterrupt:
         print(f"\n{dimmed('Operation cancelled')}")
@@ -1029,7 +1043,7 @@ Examples:
             email = accounts.get(num, {}).get("email", "")
             print(f"  {num}: {email}")
     except Exception as e:
-        error(f"Error: {public_error_message(e)}")
+        error("Error: {}", public_error_message(e))
         sys.exit(1)
     except KeyboardInterrupt:
         print(f"\n{dimmed('Operation cancelled')}")
@@ -1082,7 +1096,7 @@ Examples:
             email = accounts.get(num_target, {}).get("email", "")
             print(f"{accent('Moved')} {email} to slot {num_target}")
     except Exception as e:
-        error(f"Error: {public_error_message(e)}")
+        error("Error: {}", public_error_message(e))
         sys.exit(1)
     except KeyboardInterrupt:
         print(f"\n{dimmed('Operation cancelled')}")
@@ -1157,7 +1171,7 @@ Examples:
             account_num, normalized = switcher.set_alias(args.account, args.alias_name)
             print(f"{accent('Set alias')} '{normalized}' for Account {account_num}")
     except Exception as e:
-        error(f"Error: {public_error_message(e)}")
+        error("Error: {}", public_error_message(e))
         sys.exit(1)
     except KeyboardInterrupt:
         print(f"\n{dimmed('Operation cancelled')}")
@@ -1236,12 +1250,12 @@ Valid range: {ACCOUNT_THRESHOLD_MIN:g}-{ACCOUNT_THRESHOLD_MAX:g} (percent used).
         )
     except ValueError as e:
         error(
-            f"Threshold must be between {ACCOUNT_THRESHOLD_MIN:g} and "
-            f"{ACCOUNT_THRESHOLD_MAX:g} ({exception_summary(e)})."
+            "Threshold must be between {:g} and {:g} ({}).",
+            ACCOUNT_THRESHOLD_MIN, ACCOUNT_THRESHOLD_MAX, exception_summary(e),
         )
         sys.exit(1)
     except Exception as e:
-        error(f"Error: {public_error_message(e)}")
+        error("Error: {}", public_error_message(e))
         sys.exit(1)
     except KeyboardInterrupt:
         print(f"\n{dimmed('Operation cancelled')}")
@@ -1311,12 +1325,12 @@ def _priority_command(argv: list[str]) -> None:
         switcher.set_account_priority(args.account, None if args.unset else args.priority)
     except ValueError as e:
         error(
-            f"Priority must be an integer between 0 and {ACCOUNT_PRIORITY_MAX} "
-            f"({exception_summary(e)})."
+            "Priority must be an integer between 0 and {} ({}).",
+            ACCOUNT_PRIORITY_MAX, exception_summary(e),
         )
         sys.exit(1)
     except Exception as e:
-        error(f"Error: {public_error_message(e)}")
+        error("Error: {}", public_error_message(e))
         sys.exit(1)
     except KeyboardInterrupt:
         sys.exit(130)
@@ -1521,9 +1535,9 @@ Defaults live in settings.json in the backup root; flags override them.
         sys.exit(engine.run_loop())
     except Exception as e:
         if args.json:
-            print(json.dumps(error_envelope(e)))
+            print(json.dumps(bounded_json(error_envelope(e))))
         else:
-            error(f"Error: {public_error_message(e)}")
+            error("Error: {}", public_error_message(e))
         sys.exit(1)
     except KeyboardInterrupt:
         print(
@@ -1678,17 +1692,17 @@ Examples:
             if json_mode:
                 payload = {
                     "schemaVersion": 1,
-                    "path": str(settings_write_path(root)),
+                    "path": authored_message("{}", settings_write_path(root)),
                     "settings": [
-                        {"key": spec.dotted, "value": value, "isSet": is_set}
+                        {"key": diagnostic_choice(spec.dotted, *SETTING_SPECS), "value": value, "isSet": is_set}
                         for spec, value, is_set in rows
                     ],
                     "unrecognized": [
-                        {"key": item.dotted, "suggestion": item.suggestion}
+                        {"key": item.public_key(), "suggestion": item.public_suggestion()}
                         for item in ignored
                     ],
                 }
-                print(json.dumps(payload, indent=2))
+                print(json.dumps(bounded_json(payload), indent=2))
             else:
                 key_w = max(len(spec.dotted) for spec, _, _ in rows)
                 val_w = max(len(format_setting_value(v)) for _, v, _ in rows)
@@ -1708,11 +1722,11 @@ Examples:
             if json_mode:
                 payload = {
                     "schemaVersion": 1,
-                    "key": spec.dotted,
+                    "key": diagnostic_choice(spec.dotted, *SETTING_SPECS),
                     "value": value,
                     "isSet": is_set,
                 }
-                print(json.dumps(payload, indent=2))
+                print(json.dumps(bounded_json(payload), indent=2))
             else:
                 print(format_setting_value(value))
         elif action == "set":
@@ -1766,9 +1780,9 @@ Examples:
                 print(muted(f"{args.key} {why}; nothing to do"), file=sys.stderr)
     except Exception as e:
         if json_mode:
-            print(json.dumps(error_envelope(e), indent=2))
+            print(json.dumps(bounded_json(error_envelope(e)), indent=2))
         else:
-            error(f"Error: {public_error_message(e)}")
+            error("Error: {}", public_error_message(e))
         sys.exit(1)
     except KeyboardInterrupt:
         print(
@@ -1859,12 +1873,12 @@ def _menubar_extra_missing() -> str | None:
 
     method = _detect_install_method()
     if method == "uv":
-        remedy = "uv tool install --force 'claude-swap[menubar]'"
+        remedy = authored_message("uv tool install --force 'claude-swap[menubar]'")
     elif method == "pipx":
-        remedy = "pipx install --force 'claude-swap[menubar]'"
+        remedy = authored_message("pipx install --force 'claude-swap[menubar]'")
     else:
-        remedy = "pip install 'claude-swap[menubar]'"
-    return f"The menu bar needs the 'menubar' extra. Install it with: {remedy}"
+        remedy = authored_message("pip install 'claude-swap[menubar]'")
+    return authored_message("The menu bar needs the 'menubar' extra. Install it with: {}", remedy)
 
 
 def _menubar_foreground(switcher, service_pid: int | None, *, worker: bool) -> int:
@@ -1876,9 +1890,9 @@ def _menubar_foreground(switcher, service_pid: int | None, *, worker: bool) -> i
     """
     if not worker and service_pid is not None:
         error(
-            f"The menu bar is already running as a service (pid {service_pid}). "
+            "The menu bar is already running as a service (pid {}). "
             "Quit it from the menu, or run 'cswap menubar --uninstall-service', "
-            "before running it in the foreground."
+            "before running it in the foreground.", service_pid,
         )
         return 1
     # menubar is import-safe without the extra; a missing rumps surfaces from
@@ -1901,7 +1915,7 @@ def _menubar_start(args) -> int:
 
     missing = _menubar_extra_missing()
     if missing:
-        error(missing)
+        error("{}", missing)
         return 1
     unsupported = framework_build_warning()
     # Before ensure(): the menu bar reads its toggle once at launch, so a
@@ -1976,7 +1990,7 @@ def _menubar_service(args) -> int:
 
         missing = _menubar_extra_missing()
         if missing:
-            error(missing)
+            error("{}", missing)
             return 1
         unsupported = framework_build_warning()
         # Before install(): it restarts a running service, and the menu bar
@@ -2746,9 +2760,9 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
         # In JSON mode keep stdout pure JSON: emit the structured error envelope
         # there (exit 1) instead of a red stderr line.
         if args.json:
-            print(json.dumps(error_envelope(e), indent=2))
+            print(json.dumps(bounded_json(error_envelope(e)), indent=2))
         else:
-            error(f"Error: {public_error_message(e)}")
+            error("Error: {}", public_error_message(e))
         sys.exit(1)
     except KeyboardInterrupt:
         # Route the cancellation note to stderr in JSON mode so stdout stays
@@ -2760,7 +2774,7 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
         sys.exit(130)
 
     if args.json and payload is not None:
-        print(json.dumps(payload, indent=2))
+        print(json.dumps(bounded_json(payload), indent=2))
 
 
 if __name__ == "__main__":

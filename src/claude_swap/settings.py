@@ -323,8 +323,15 @@ class UnrecognizedKey:
     dotted: str
     suggestion: str | None = None
 
+    def public_key(self) -> str:
+        # The exact spelling of a misplaced registered key is safe to show.
+        return diagnostic_choice(self.dotted, *SETTING_SPECS) or authored_message("<unknown key>")
+
+    def public_suggestion(self) -> str | None:
+        return diagnostic_choice(self.suggestion, *_SECTION_KEYS, *SETTING_SPECS)
+
     def describe(self) -> str:
-        suggestion = diagnostic_choice(self.suggestion, *_SECTION_KEYS, *SETTING_SPECS)
+        suggestion = self.public_suggestion()
         if suggestion is None:
             return authored_message("An unknown key has no effect")
         if self.suggestion == self.dotted:

@@ -124,7 +124,9 @@ def public_error_message(error: BaseException | str | None) -> str:
 
 # Names shared by logging and the package's warning printer.
 TEMPLATE_SINKS = frozenset({
-    "critical", "debug", "exception", "info", "log", "print_warning", "warn", "warning",
+    "alert", "critical", "debug", "error", "exception", "info", "log",
+    "notification", "notify", "print_error", "print_warning", "warn", "warning",
+    "ConfirmModal", "OutputModal",
 })
 
 
@@ -153,12 +155,13 @@ def _literal_templates(filename: str) -> dict[tuple[int, str], frozenset[str]]:
         name = call.func.attr if isinstance(call.func, ast.Attribute) else (
             call.func.id if isinstance(call.func, ast.Name) else ""
         )
-        if name not in TEMPLATE_SINKS and name != "error":
+        if name not in TEMPLATE_SINKS:
             continue
-        index = 1 if name == "log" else 0
-        if len(call.args) <= index:
-            continue
-        template = call.args[index]
+        index = {"log": 1, "notification": 2}.get(name, 0)
+        keyword = {"alert": "message", "notify": "message"}.get(name)
+        template = next((kw.value for kw in call.keywords if kw.arg == keyword), None) if keyword else None
+        if template is None and len(call.args) > index:
+            template = call.args[index]
         if isinstance(template, ast.Constant) and type(template.value) is str:
             templates.setdefault((call.lineno, name), set()).add(template.value)
     return {key: frozenset(values) for key, values in templates.items()}
@@ -172,6 +175,77 @@ def literal_diagnostic_template(filename: str, line: int, names: tuple[str, ...]
     if any(value in templates.get((line, name), ()) for name in names):
         return value
     return None
+
+
+def render_emission(
+    value: object, filename: str, line: int, names: tuple[str, ...],
+    fields: tuple[object, ...] = (),
+) -> _DiagnosticText:
+    """Render a trusted diagnostic or a literal declared at the output call."""
+    if type(value) is _DiagnosticText and not fields:
+        return value
+    if isinstance(value, BaseException) and not fields:
+        return public_error_message(value)
+    template = literal_diagnostic_template(filename, line, names, value)
+    if template is None:
+        return _DiagnosticText("Diagnostic message omitted")
+    if not fields:
+        return _DiagnosticText(template)
+    try:
+        return _DiagnosticText(template.format(*(diagnostic_argument(field) for field in fields))[:2048])
+    except (TypeError, ValueError, IndexError, KeyError):
+        return _DiagnosticText("Diagnostic formatting failed")
+
+
+def join_diagnostics(values: Iterable[object], *, separator: LiteralString) -> _DiagnosticText:
+    """Combine renderer-owned lines without promoting plain strings."""
+    return _DiagnosticText(separator.join(rendered_diagnostic(value) for value in values)[:2048])
+
+
+def rendered_diagnostic(value: object, fallback: LiteralString = "<redacted>") -> _DiagnosticText:
+    """Pass through a renderer-owned value and discard other text."""
+    return value if type(value) is _DiagnosticText else _DiagnosticText(fallback)
+
+
+_STASH_ID = re.compile(r"[0-9]{8}T[0-9]{6}-[0-9a-f]{12}(?:-[0-9a-f]{6})?", re.ASCII)
+
+
+def diagnostic_stash_id(value: object) -> _DiagnosticText:
+    """Show an identifier in the stash filename format, including older entries."""
+    if type(value) is str and _STASH_ID.fullmatch(value):
+        return _DiagnosticText(value)
+    return _DiagnosticText("<invalid id>")
+
+
+# These are credential and authorization forms, not display labels.
+_SECRET_FORM = re.compile(
+    r"(?i)(?:sk-(?:ant|proj|svcacct|live|test|[A-Za-z0-9_-]{12})|"
+    r"(?:oauth|access|refresh)[_-]?token\s*[:=]|"
+    r"(?:bearer|basic)\s+[A-Za-z0-9._+/=-]{12,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.)"
+)
+
+
+def diagnostic_data(value: object, pattern: re.Pattern | None = None, *, limit: int = 128) -> _DiagnosticText:
+    """Validate a declared display-data field before it enters a public payload."""
+    if (
+        type(value) in (str, _DiagnosticText)
+        and len(value) <= limit
+        and (not value or value.isprintable())
+        and not _SECRET_FORM.search(value)
+        and (pattern is None or pattern.fullmatch(value))
+    ):
+        return _DiagnosticText(value)
+    return _DiagnosticText("<redacted>")
+
+
+def diagnostic_email(value: object) -> _DiagnosticText:
+    """Validate the full email identity required by structured account consumers."""
+    return diagnostic_data(value, _EMAIL_ID) if value != "" else authored_message("")
+
+
+def diagnostic_uuid(value: object) -> _DiagnosticText:
+    """Validate a structured organization identity, allowing the personal-account sentinel."""
+    return diagnostic_data(value, _UUID) if value != "" else authored_message("")
 
 
 _USAGE_ERROR_NAMES = frozenset({

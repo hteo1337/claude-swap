@@ -130,7 +130,7 @@ class TestConfigList:
         assert code == 0
         assert "settings.json" not in err
 
-    def test_json_list_names_keys_nothing_reads(self, temp_home, capsys):
+    def test_json_list_preserves_suggestions_without_echoing_unknown_keys(self, temp_home, capsys):
         path = _settings_file(capsys)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({
@@ -143,12 +143,12 @@ class TestConfigList:
         assert "settings.json" not in err
         payload = json.loads(out)
         assert payload["unrecognized"] == [
-            {"key": "autoSwitch", "suggestion": "autoswitch"},
+            {"key": "<unknown key>", "suggestion": "autoswitch"},
             {
-                "key": "autoswitch.cooldownSecond",
+                "key": "<unknown key>",
                 "suggestion": "autoswitch.cooldownSeconds",
             },
-            {"key": "autoswitch.futureKnob", "suggestion": None},
+            {"key": "<unknown key>", "suggestion": None},
         ]
         # Reported beside the settings, never as one of them.
         assert "autoswitch.cooldownSecond" not in {
@@ -616,3 +616,16 @@ class TestDisableAccountDialogCli:
         assert code == 1
         assert "expects true or false" in err
         assert not claude_settings.exists()
+
+
+def test_json_config_list_omits_a_rejected_unknown_key(temp_home, capsys):
+    marker = "sk-ant-oat01-synthetic-json-key-marker"
+    path = _settings_file(capsys)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({marker: True}))
+
+    code, out, err = _run(["list", "--json"], capsys)
+
+    assert code == 0
+    assert marker not in out + err
+    assert json.loads(out)["unrecognized"] == [{"key": "<unknown key>", "suggestion": None}]

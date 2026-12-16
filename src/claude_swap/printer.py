@@ -11,9 +11,10 @@ import contextlib
 import os
 import sys
 import time
+from contextvars import ContextVar
 from pathlib import Path
 
-from claude_swap.diagnostics import diagnostic_argument, literal_diagnostic_template, public_error_message
+from claude_swap.diagnostics import render_emission
 
 # ANSI escape codes -- structural, theme-independent
 _RESET = "\033[0m"
@@ -190,31 +191,43 @@ def yellowed(text: str) -> str:
 # --- Line printers (call print() internally) ---
 
 
-def _diagnostic_line(message: str | BaseException) -> str:
-    return public_error_message(message) if isinstance(message, BaseException) else message
+_diagnostic_capture: ContextVar[list[str] | None] = ContextVar("diagnostic_capture", default=None)
 
 
-def error(msg: str | BaseException) -> None:
-    """Print an error message (red) to stderr."""
-    print(_style(_diagnostic_line(msg), _pal("red")), file=sys.stderr)
+@contextlib.contextmanager
+def capture_diagnostics():
+    """Collect renderer-owned output for an action's result dialog."""
+    messages: list[str] = []
+    token = _diagnostic_capture.set(messages)
+    try:
+        yield messages
+    finally:
+        _diagnostic_capture.reset(token)
 
 
-def warning(template: str, *fields: object, file=None) -> None:
-    """Print a source-authored warning with bounded template fields."""
+def _print_diagnostic(message: str, color: str, file) -> None:
+    captured = _diagnostic_capture.get()
+    if captured is not None:
+        captured.append(message)
+    print(_style(message, _pal(color)), file=file)
+
+
+def error(template: str | BaseException, *fields: object) -> None:
+    """Print a bounded diagnostic (red) to stderr."""
     caller = sys._getframe(1)
-    source = literal_diagnostic_template(
-        caller.f_code.co_filename, caller.f_lineno, ("warning", "print_warning"), template,
+    message = render_emission(
+        template, caller.f_code.co_filename, caller.f_lineno, ("error", "print_error"), fields,
     )
-    if source is None:
-        message = "Diagnostic warning omitted"
-    elif fields:
-        try:
-            message = source.format(*(diagnostic_argument(field) for field in fields))
-        except (TypeError, ValueError, IndexError, KeyError):
-            message = "Diagnostic warning formatting failed"
-    else:
-        message = source
-    print(_style(message, _pal("yellow")), file=file)
+    _print_diagnostic(message, "red", sys.stderr)
+
+
+def warning(template: str | BaseException, *fields: object, file=None) -> None:
+    """Print a bounded diagnostic (yellow)."""
+    caller = sys._getframe(1)
+    message = render_emission(
+        template, caller.f_code.co_filename, caller.f_lineno, ("warning", "print_warning"), fields,
+    )
+    _print_diagnostic(message, "yellow", file)
 
 
 # --- Display helpers for process detection ---

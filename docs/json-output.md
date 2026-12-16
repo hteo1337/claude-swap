@@ -8,6 +8,14 @@
 - On a handled error stdout is `{"schemaVersion":1,"error":{...}}` with a non-zero exit code.
 - `--switch`/`--switch-to` report `{"switched": true|false, "from": …, "to": …, "reason": …}`.
 
+Text fields are validated for their role before serialization. Valid account emails
+and canonical organization UUIDs remain usable as identifiers. Rejected display
+text is replaced with a placeholder while the field and its container are kept.
+Diagnostic prose comes from authored messages. In `config list --json`, an
+unrecognized spelling is shown as `<unknown key>` unless it matches a registered
+key that was placed in the wrong section. The `suggestion` field still carries a
+recognized key or section when one can be suggested.
+
 ## Usage windows
 
 Each account row has a `usage` object with `fiveHour` and `sevenDay` windows (`pct`, `resetsAt`).

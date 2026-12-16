@@ -15,7 +15,7 @@ from rich.text import Text
 from textual.widgets import ListItem, Static
 
 from claude_swap import oauth, pace, subscription
-from claude_swap.diagnostics import diagnostic_status
+from claude_swap.diagnostics import diagnostic_data, diagnostic_email, diagnostic_status
 from claude_swap.json_output import USAGE_API_KEY, USAGE_RELOGIN_REQUIRED
 from claude_swap.models import AccountSnapshot
 from claude_swap.oauth import FIVE_HOUR_LABEL
@@ -203,7 +203,7 @@ def _append_plan(text: Text, acc: AccountSnapshot, gap: str, palette) -> None:
     plan = record["plan"]
     text.append(f"{gap}· ", style=palette.muted)
     text.append(
-        subscription.plan_label(plan),
+        diagnostic_data(subscription.plan_label(plan)),
         style=palette.sev_warn if subscription.is_expired(plan) else palette.muted,
     )
     if time.time() - record["fetchedAt"] >= 2 * subscription.PLAN_TTL_S:
@@ -250,12 +250,12 @@ def account_card_text(
     text = Text()
     text.append(f"{acc.number:>2}  ", style=f"bold {palette.foreground}")
     if acc.alias:
-        text.append(acc.alias, style=f"bold {palette.accent}")
-        text.append(f" ({acc.email})", style=palette.foreground)
+        text.append(diagnostic_data(acc.alias), style=f"bold {palette.accent}")
+        text.append(f" ({diagnostic_email(acc.email)})", style=palette.foreground)
     else:
-        text.append(acc.email, style=palette.foreground)
+        text.append(diagnostic_email(acc.email), style=palette.foreground)
     if show_tag:
-        text.append(f"  [{acc.display_tag}]", style=palette.muted)
+        text.append(f"  [{diagnostic_data(acc.display_tag)}]", style=palette.muted)
     if acc.is_active:
         text.append("   ● active", style=f"bold {palette.accent}")
     if acc.disabled:
@@ -361,12 +361,12 @@ def mini_account_text(
     text = Text(no_wrap=True, overflow="ellipsis")
     text.append(f"{acc.number:>2}  ", style=f"bold {palette.muted}")
     if acc.alias:
-        text.append(acc.alias, style=f"bold {palette.accent}")
-        text.append(f" ({acc.email})", style=palette.foreground)
+        text.append(diagnostic_data(acc.alias), style=f"bold {palette.accent}")
+        text.append(f" ({diagnostic_email(acc.email)})", style=palette.foreground)
     else:
-        text.append(acc.email, style=palette.foreground)
+        text.append(diagnostic_email(acc.email), style=palette.foreground)
     if show_tag:
-        text.append(f"  [{acc.display_tag}]", style=palette.muted)
+        text.append(f"  [{diagnostic_data(acc.display_tag)}]", style=palette.muted)
     if acc.disabled:
         text.append("  (disabled)", style=palette.muted)
     for badge in _policy_badges(acc, "  "):

@@ -9,12 +9,18 @@ the single ``json.dumps`` (see cli.py).
 from __future__ import annotations
 
 import math
+import re
 from datetime import datetime, timezone
 
 from claude_swap import oauth, pace, subscription
-from claude_swap.diagnostics import diagnostic_status, exception_summary, public_error_message
+from claude_swap.diagnostics import (
+    authored_message, diagnostic_choice, diagnostic_data, diagnostic_email, diagnostic_id,
+    diagnostic_stash_id, diagnostic_status, diagnostic_uuid, exception_summary,
+    public_error_message, rendered_diagnostic,
+)
 from claude_swap.models import AccountPolicy
 from claude_swap.poll_policy import parse_reset_ts
+from claude_swap.settings import SETTING_SPECS
 
 # Bump only on a breaking change to any payload shape. Scripts key off this.
 SCHEMA_VERSION = 1
@@ -44,6 +50,147 @@ USAGE_RELOGIN_REQUIRED = "re-login needed"
 # (stash the foreign credential, restore the slot's backup), so autoswitch
 # should treat the active as unknown-headroom and fail over.
 USAGE_FOREIGN_CREDENTIAL = "foreign credential"
+
+
+# Descriptive fields with an open vocabulary have a bounded display grammar.
+# Error prose has no open vocabulary: it must carry the renderer's provenance.
+_DISPLAY_NAME = re.compile(r"[\w .,+&()/:'@#-]{0,128}")
+_MODEL_NAME = re.compile(
+    r"(?:[a-z][a-z0-9._-]{0,63}|(?:[0-9.]+ )?[A-Za-z][A-Za-z0-9 ._()-]{0,63})",
+    re.ASCII,
+)
+_ENUM_TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}", re.ASCII)
+_CLOCK = re.compile(r"(?:(?:[A-Za-z]{3} [0-9]{1,2})(?: )?)?(?:[0-9]{2}:[0-9]{2})?", re.ASCII)
+_COUNTDOWN = re.compile(r"(?:[0-9]+[dhms](?: |$)){1,4}|now|soon|expired", re.ASCII)
+_TIMESTAMP_FIELDS = frozenset({
+    "earliestResetAt", "fetchedAt", "lastGoodFetchedAt", "loginExpiresAt",
+    "probeAfter", "projectedExhaustionAt", "resetsAt", "ts", "until",
+    "usableAt", "usageFetchedAt", "usageRetryAt",
+})
+_LABEL_FIELDS = frozenset({"organizationName", "planDisplayName", "project", "label"})
+_DIAGNOSTIC_FIELDS = frozenset({
+    "detail", "message", "warnings", "duplicateAccountWarnings", "lockstepUsageWarnings",
+})
+_ENUM_FIELDS = frozenset({
+    "billingType", "event", "modelSource", "organizationType", "source",
+    "status", "strategy", "subscriptionStatus", "tier", "trigger", "usageStatus",
+    "bindingWindow",
+})
+_SCHEMA_KEYS = frozenset("""
+    account accounts accountsEstimated active activeAccountNumber aheadOfPace alias
+    billingType bindingWindow cacheRead calls clock countdown currency detail disabled
+    dryRun duplicateAccountWarnings earliestResetAt email error event expectedPct expired
+    fetchErrors fetchedAt fiveHour from headroomPct hours isOrganization isSet key label
+    lastGoodAgeSeconds lastGoodFetchedAt lastGoodUsage limit lockstepUsageWarnings
+    loginExpiresAt managed message modelSource models name number organizationName
+    organizationType organizationUuid path pct peakContext plan planDisplayName probeAfter
+    project projectedExhaustionAt prompts reason received rejected resetsAt retryAfterS
+    schemaVersion scoped seconds sent settings sevenDay source spend status strategy
+    subscriptionStatus suggestion switched threshold tier to totalManagedAccounts totals
+    transient trigger ts type
+    uncertainCalls uncertainSent unclaimedCredentials unrecognized until usableAt usage
+    usageAgeSeconds usageError usageFetchedAt usageRetryAt usageStatus used value warnings
+    weeklyThreshold willLastToReset windowsPct wouldSwitch
+""".split())
+_SWITCH_REASONS = (
+    "switched", "already-active", "unmanaged-account", "only-one-account",
+    "usage-unavailable", "already-best", "candidates-exhausted", "no-valid-target",
+    "unmanaged-active-account", "no-active-account", "active-api-key", "active-usage-stale",
+    "below-threshold", "active-idle", "active-usage-unknown", "cooldown", "no-candidates",
+    "active-usage-refreshed", "already-consuming-priority", "no-qualifying-candidate",
+    "no-comparison", "reset-unknown", "already-consuming-soonest", "stale-usage",
+    "no-viable-target", "no-verified-target", "credentials-replaced", "invalid_grant",
+    "no_refresh_token", "expired", "relogin_required", "dead-token", "identity-conflict",
+)
+
+
+def public_switch_reason(value: object) -> str:
+    return diagnostic_choice(value, *_SWITCH_REASONS) or authored_message("unknown reason")
+
+
+def public_model_name(value: object) -> str:
+    return diagnostic_choice(value, "5h", "7d", "$") or diagnostic_data(value, _MODEL_NAME, limit=64)
+
+
+def public_timestamp(value: object) -> str:
+    if isinstance(value, str) and len(value) <= 40 and parse_reset_ts(value) is not None:
+        return diagnostic_data(value, limit=40)
+    return authored_message("<redacted>")
+
+
+def _json_text(value: str, field: str, setting: str | None) -> str:
+    if field in _DIAGNOSTIC_FIELDS:
+        return rendered_diagnostic(value, "" if value == "" else "<redacted>")
+    if field == "email":
+        return diagnostic_email(value)
+    if field == "organizationUuid":
+        return diagnostic_uuid(value)
+    if field == "reason":
+        return public_switch_reason(value)
+    if field == "usageError" or field == "fetchErrors":
+        return diagnostic_status(value)
+    if field == "number" or field == "account":
+        return authored_message("?") if value == "?" else diagnostic_id(value)
+    if field == "unclaimedCredentials":
+        return diagnostic_stash_id(value)
+    if field in ("key", "suggestion", "type"):
+        return rendered_diagnostic(value)
+    if field in _TIMESTAMP_FIELDS:
+        return public_timestamp(value)
+    if field == "currency":
+        return diagnostic_data(value, re.compile("[A-Z]{3}"))
+    if field == "countdown":
+        return diagnostic_data(value, _COUNTDOWN)
+    if field == "clock":
+        return diagnostic_data(value, _CLOCK)
+    if field in ("models", "name"):
+        return public_model_name(value)
+    if field in _LABEL_FIELDS or field == "alias":
+        return diagnostic_data(value, _DISPLAY_NAME)
+    if field == "path":
+        return rendered_diagnostic(value)
+    if field == "value" and setting == "autoswitch.model":
+        if not value:
+            return authored_message("")
+        models = tuple(public_model_name(model.strip()) for model in value.split(","))
+        if any(model == "<redacted>" for model in models):
+            return authored_message("<redacted>")
+        return diagnostic_data(value, limit=256)
+    if field == "value" and isinstance(setting, str) and setting in SETTING_SPECS:
+        return diagnostic_choice(value, *SETTING_SPECS[setting].choices) or authored_message("<redacted>")
+    if field == "modelSource":
+        return diagnostic_choice(value, "cli", "autoswitch.model") or authored_message("<redacted>")
+    if field in _ENUM_FIELDS:
+        return diagnostic_data(value, _ENUM_TOKEN)
+    return rendered_diagnostic(value)
+
+
+def bounded_json(value: object, field: str = "", *, setting: str | None = None) -> object:
+    """Bound stdout JSON text without changing documented field and container shapes."""
+    if isinstance(value, str):
+        return _json_text(value, field, setting)
+    if isinstance(value, list):
+        item_field = "" if field == "accounts" else field
+        return [bounded_json(item, item_field, setting=setting) for item in value]
+    if not isinstance(value, dict):
+        return value
+
+    result = {}
+    row_setting = value.get("key")
+    for key, item in value.items():
+        child_field = key
+        if field in ("accounts", "totals", "headroomPct", "fetchErrors", "windowsPct"):
+            public_key = authored_message("?") if key == "?" else diagnostic_id(key)
+            child_field = "windowLabels" if field == "windowsPct" else field if field == "fetchErrors" else ""
+        elif field in ("windowLabels", "models"):
+            public_key = public_model_name(key)
+            child_field = ""
+        else:
+            public_key = key if key in _SCHEMA_KEYS else "<unknown field>"
+        if public_key in result and public_key != key:
+            public_key = f"{public_key} {len(result)}"
+        result[public_key] = bounded_json(item, child_field, setting=row_setting)
+    return result
 
 
 def _window_to_json(entry: dict) -> dict:
@@ -460,5 +607,5 @@ def error_envelope(exc: Exception) -> dict:
     """The structured error payload for a handled command failure."""
     return {
         "schemaVersion": SCHEMA_VERSION,
-        "error": {"type": type(exc).__name__, "message": public_error_message(exc)},
+        "error": {"type": diagnostic_data(type(exc).__name__, _ENUM_TOKEN, limit=80), "message": public_error_message(exc)},
     }

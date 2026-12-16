@@ -482,13 +482,14 @@ def _upstream_run_self_upgrade(current_version: str | None = None) -> int:
     if cmd is None:
         error(
             "Could not detect install method (looked for uv tool / pipx).\n"
-            f"  sys.prefix:     {sys.prefix}\n"
-            f"  sys.executable: {sys.executable}\n"
+            "  sys.prefix:     {}\n"
+            "  sys.executable: {}\n"
             "To upgrade manually, run one of:\n"
             "  uv tool upgrade claude-swap\n"
             "  pipx upgrade claude-swap\n"
-            f"  {sys.executable} -m pip install --upgrade claude-swap\n"
-            "If you installed with `pip install -e .`, use `git pull` instead."
+            "  {} -m pip install --upgrade claude-swap\n"
+            "If you installed with `pip install -e .`, use `git pull` instead.",
+            Path(sys.prefix), Path(sys.executable), Path(sys.executable),
         )
         return 1
 
@@ -508,8 +509,9 @@ def _upstream_run_self_upgrade(current_version: str | None = None) -> int:
         result = subprocess.run(cmd, check=False)
     except FileNotFoundError:
         error(
-            f"Detected {method} install but `{cmd[0]}` is not on PATH. "
-            "Run the upgrade manually from a shell where it is available."
+            "Detected {} install but `{}` is not on PATH. "
+            "Run the upgrade manually from a shell where it is available.",
+            diagnostic_choice(method, "uv", "pipx"), diagnostic_choice(cmd[0], "uv", "pipx"),
         )
         return 1
 

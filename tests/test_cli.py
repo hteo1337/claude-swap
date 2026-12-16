@@ -1054,7 +1054,7 @@ class TestCLI:
         monkeypatch.setattr(
             cli,
             "_menubar_extra_missing",
-            lambda: "The menu bar needs the 'menubar' extra. Install it with: x",
+            lambda: authored_message("The menu bar needs the 'menubar' extra. Install it with: x"),
         )
 
         with pytest.raises(SystemExit) as exc:
@@ -3473,3 +3473,57 @@ def test_config_subparser_redacts_unrecognized_arguments(monkeypatch, capsys):
 
     assert exc.value.code == 2
     assert marker not in capsys.readouterr().err
+
+
+def test_unclaimed_missing_id_does_not_render_rejected_input(temp_home, monkeypatch, capsys):
+    marker = "sk-ant-oat01-synthetic-missing-stash-marker"
+    monkeypatch.setattr("os.geteuid", lambda: 1000, raising=False)
+
+    with pytest.raises(SystemExit) as exc:
+        cli._unclaimed_command(["--purge", marker])
+
+    assert exc.value.code == 1
+    text = capsys.readouterr().err
+    assert "no unclaimed entry" in text
+    assert marker not in text
+
+
+def test_unclaimed_manifest_does_not_render_rejected_reason_or_slot(temp_home, monkeypatch, capsys):
+    marker = "sk-ant-oat01-synthetic-stash-manifest-marker"
+    monkeypatch.setattr("os.geteuid", lambda: 1000, raising=False)
+    switcher = ClaudeAccountSwitcher()
+    entry_id = switcher._store._write_unclaimed_credential(
+        "", {"reason": marker, "configSlot": marker},
+    )
+
+    cli._unclaimed_command([])
+
+    text = capsys.readouterr().out
+    assert entry_id in text
+    assert marker not in text
+    assert "unknown reason" in text
+
+
+@pytest.mark.parametrize(("verb", "function"), [
+    ("list", "list_accounts"), ("status", "status"), ("switch", "switch"),
+])
+def test_summary_json_applies_output_boundary(verb, function, monkeypatch, capsys):
+    marker = "sk-ant-oat01-synthetic-cli-json-summary-marker"
+    account = {"number": 2, "email": "valid@example.com", "organizationName": marker}
+    result = {
+        "list": {"accounts": [account]},
+        "status": {"active": account},
+        "switch": {"to": account, "warnings": [marker]},
+    }[verb]
+    result["schemaVersion"] = 1
+    switcher = MagicMock()
+    getattr(switcher, function).return_value = result
+    monkeypatch.setattr(cli, "ClaudeAccountSwitcher", lambda **kwargs: switcher)
+    monkeypatch.setattr(sys, "argv", ["cswap", verb, "--json"])
+
+    cli.main()
+
+    output = capsys.readouterr()
+    assert marker not in output.out + output.err
+    assert "valid@example.com" in output.out
+    assert json.loads(output.out)["schemaVersion"] == 1

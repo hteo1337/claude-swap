@@ -21,6 +21,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from claude_swap.diagnostics import authored_message
+from claude_swap.diagnostics import authored_message
 from claude_swap.autoswitch import NoSwitchEvent, SwitchEvent
 from claude_swap.json_output import USAGE_API_KEY, USAGE_TOKEN_EXPIRED
 from claude_swap.models import AccountSnapshot, AccountsSnapshot
@@ -1207,7 +1208,7 @@ class TestDashboard:
         fake = FakeSwitcher(
             [make_account(1, active=True), make_account(2)], tmp_path
         )
-        fake.desktop_notes["2"] = "Its Claude Desktop folder (3 MB) is deleted too."
+        fake.desktop_notes["2"] = authored_message("Its Claude Desktop folder (3 MB) is deleted too.")
         app = make_app(fake)
         seen: list[str] = []
         pushed = app.push_screen
@@ -2115,3 +2116,24 @@ class TestWeeklyTick:
         assert with_weekly["Fable"] == with_weekly["7d"]
         without = ticks(threshold=85.0)
         assert without["5h"] == without["7d"] == without["Fable"] == with_weekly["5h"]
+
+
+def test_tui_diagnostics_discard_unmarked_notification_and_captured_output(tmp_path, monkeypatch):
+    from textual.app import App
+    from claude_swap import printer
+
+    marker = "sk-ant-oat01-synthetic-tui-emission-marker"
+    notifications = []
+    monkeypatch.setattr(App, "notify", lambda self, message, **kwargs: notifications.append(message))
+    app = make_app(FakeSwitcher([make_account(1, active=True)], tmp_path))
+    app.notify(marker)
+    app.notify("Authored status")
+
+    def action():
+        print(marker)
+        printer.warning("Safe action warning")
+
+    result = tui_data.run_action(action)
+    assert marker in result.output
+    assert result.diagnostics == ("Safe action warning",)
+    assert notifications == ["Diagnostic message omitted", "Authored status"]

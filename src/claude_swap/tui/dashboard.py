@@ -25,6 +25,7 @@ from textual.binding import Binding
 from textual.screen import Screen
 from textual.widgets import Footer, ListView, Static
 
+from claude_swap.diagnostics import diagnostic_choice, diagnostic_data, diagnostic_email
 from claude_swap.models import AccountsSnapshot
 from claude_swap.tui.widgets import AccountItem, AccountsPanel, MenuItem
 
@@ -96,8 +97,8 @@ class DashboardScreen(Screen):
         snap = self.app.snapshot
         entries: MenuEntries = [
             (
-                f"{acc.number}  {f'{acc.alias} ({acc.email})' if acc.alias else acc.email}"
-                + (f"  [{acc.display_tag}]" if self.app.tag_shown(acc) else ""),
+                f"{acc.number}  {f'{diagnostic_data(acc.alias)} ({diagnostic_email(acc.email)})' if acc.alias else diagnostic_email(acc.email)}"
+                + (f"  [{diagnostic_data(acc.display_tag)}]" if self.app.tag_shown(acc) else ""),
                 f"remove:{acc.number}",
             )
             for acc in (snap.accounts if snap else ())
@@ -111,7 +112,7 @@ class DashboardScreen(Screen):
         snap = self.app.snapshot
         entries: MenuEntries = []
         for acc in (snap.accounts if snap else ()):
-            name = f"{acc.alias} ({acc.email})" if acc.alias else acc.email
+            name = f"{diagnostic_data(acc.alias)} ({diagnostic_email(acc.email)})" if acc.alias else diagnostic_email(acc.email)
             action = "→ enable" if acc.disabled else "→ disable"
             state = "  (disabled)" if acc.disabled else ""
             entries.append(
@@ -186,7 +187,7 @@ class DashboardScreen(Screen):
         elif action_id.startswith("theme:"):
             name = action_id.split(":", 1)[1]
             app.apply_theme(name)
-            app.notify(f"Theme: {name}")
+            app.notify("Theme: {}", diagnostic_choice(name, "dark", "light", "auto"))
             await self._pop_menu()
         elif action_id == "disable-menu":
             await self._push_menu("disable / enable", self._disable_entries())
