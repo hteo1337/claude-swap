@@ -616,3 +616,88 @@ def test_passive_update_policy_parity(request, temp_home, tmp_path, monkeypatch,
     else:
         check.assert_not_called()
     _observe(request, {"result": result, "lookup_calls": check.call_count})
+
+
+@pytest.mark.parametrize("command", ["switch", "auto"])
+@pytest.mark.parametrize("source", ["base", "overlay", "option"])
+@pytest.mark.parametrize("valid", [False, True], ids=["invalid", "normal"])
+def test_model_input_at_command_boundary_parity(
+    request, temp_home, mock_claude_config, monkeypatch, fixture_cli, command, source, valid,
+):
+    import json
+    import re
+    from claude_swap import autoswitch
+    from claude_swap.settings import load_settings
+    from tests.test_autoswitch import EngineHarness, _entry_for
+
+    harness = EngineHarness(temp_home)
+    harness.seed(1, "ordinary@example.test")
+    harness.make_live("ordinary@example.test", 1)
+    switcher = harness.switcher
+    marker = "sk-ant-oat01-synthetic-switch-model-marker"
+    model = "Fable, Claude Opus 4.7" if valid else marker
+    args = ["switch", "--strategy", "best"] if command == "switch" else ["auto", "--once", "--dry-run"]
+    base = switcher.backup_dir / "settings.json"
+    if source == "option":
+        args += ["--model", model]
+    else:
+        path = base
+        if source == "overlay":
+            base.write_text(json.dumps({"autoswitch": {"model": "Sonnet"}}), encoding="utf-8")
+            path = base.with_name("settings.local.json")
+        path.write_text(json.dumps({"autoswitch": {"model": model}}), encoding="utf-8")
+
+    before = {path.name: path.read_bytes() for path in switcher.backup_dir.glob("settings*.json")}
+    usage = {"five_hour": {"pct": 21.0}, "seven_day": {"pct": 24.0}}
+    monkeypatch.setattr(switcher, "usage_entries_by_account",
+                        lambda **kw: {"1": _entry_for(usage, harness.clock.now)})
+    engine = autoswitch.AutoSwitchEngine
+    monkeypatch.setattr(autoswitch, "AutoSwitchEngine", lambda *a, **kw: engine(*a, clock=harness.clock, **kw))
+
+    def read_outputs():
+        text_result = fixture_cli(*args, switcher=switcher)
+        json_result = fixture_cli(*args, "--json", switcher=switcher)
+        if command == "auto":
+            payload = [json.loads(line) for line in json_result[1].splitlines()]
+            for event in payload:
+                event.pop("ts", None)
+            code, stdout, stderr = text_result
+            text_result = (code, re.sub(r"^\d{2}:\d{2}:\d{2}  ", "<clock>  ", stdout, flags=re.M), stderr)
+        else:
+            payload = json.loads(json_result[1]) if json_result[1] else None
+        return text_result, json_result, payload
+
+    text_result, json_result, payload = read_outputs()
+
+    baseline = bool(os.environ.get("CSWAP_PARITY_BASELINE"))
+    assert text_result[0] == json_result[0]
+    shown = json.dumps(payload)
+    if not valid and not baseline:
+        assert all(marker not in part for part in (*text_result[1:], *json_result[1:]))
+        if source == "option":
+            assert text_result[0] == 2 and "--model" in text_result[2]
+            assert not text_result[1] and not json_result[1]
+        else:
+            assert load_settings(switcher.backup_dir).model is None
+            if command == "switch":
+                assert payload["reason"] == "only-one-account" and "models" not in payload
+            else:
+                assert not any(event["event"] == "config-warning" for event in payload)
+    else:
+        assert model in text_result[1]
+        assert ("Fable" if valid else marker) in shown
+        if command == "switch":
+            assert payload["models"] == (["Fable", "Claude Opus 4.7"] if valid else [marker])
+            assert payload["reason"] == "only-one-account"
+        else:
+            assert any(event["event"] == "config-warning" for event in payload)
+    assert {path.name: path.read_bytes() for path in switcher.backup_dir.glob("settings*.json")} == before
+    if not valid and not baseline and source != "option":
+        for name in before:
+            (switcher.backup_dir / name).unlink()
+        no_model_text, no_model_json, no_model_payload = read_outputs()
+        assert (text_result, json_result[0], json_result[2], payload) == (
+            no_model_text, no_model_json[0], no_model_json[2], no_model_payload,
+        )
+    _observe(request, {"text": text_result, "json_status": json_result[0],
+                       "json_stderr": json_result[2], "json_payload": payload})

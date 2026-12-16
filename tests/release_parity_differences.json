@@ -68,5 +68,35 @@
     "condition": "Re-review 12 blocking finding for autoswitch.model",
     "description": "Show a placeholder when removing the local model override exposes an invalid base value.",
     "paths": ["/stdout"]
+  },
+  "test_model_input_at_command_boundary_parity[invalid-base-auto]": {
+    "condition": "Re-review 13 blocking finding for model input at its source",
+    "description": "An invalid base model runs auto-switch without a model filter or an unmatched-model warning.",
+    "paths": ["/json_payload", "/text/1"]
+  },
+  "test_model_input_at_command_boundary_parity[invalid-base-switch]": {
+    "condition": "Re-review 13 blocking finding for model input at its source",
+    "description": "An invalid base model runs manual switch with no configured-model announcement or JSON model fields.",
+    "paths": ["/json_payload/modelSource", "/json_payload/models", "/text/1"]
+  },
+  "test_model_input_at_command_boundary_parity[invalid-overlay-auto]": {
+    "condition": "Re-review 13 blocking finding for model input at its source",
+    "description": "An invalid overlay model runs auto-switch without a model filter or an unmatched-model warning.",
+    "paths": ["/json_payload", "/text/1"]
+  },
+  "test_model_input_at_command_boundary_parity[invalid-overlay-switch]": {
+    "condition": "Re-review 13 blocking finding for model input at its source",
+    "description": "An invalid overlay model runs manual switch with no configured-model announcement or JSON model fields.",
+    "paths": ["/json_payload/modelSource", "/json_payload/models", "/text/1"]
+  },
+  "test_model_input_at_command_boundary_parity[invalid-option-auto]": {
+    "condition": "Re-review 13 blocking finding for model input at its source",
+    "description": "Reject an invalid --model option before auto runs, without echoing the option value.",
+    "paths": ["/json_payload", "/json_stderr", "/text/1", "/text/2"]
+  },
+  "test_model_input_at_command_boundary_parity[invalid-option-switch]": {
+    "condition": "Re-review 13 blocking finding for model input at its source",
+    "description": "Reject an invalid --model option before switch runs, without echoing the option value.",
+    "paths": ["/json_payload", "/json_status", "/json_stderr", "/text/0", "/text/1", "/text/2"]
   }
 }

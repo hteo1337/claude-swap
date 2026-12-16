@@ -31,6 +31,7 @@ from claude_swap.printer import (
 from claude_swap.settings import (
     AUTOSWITCH_STRATEGIES,
     load_ui_settings,
+    valid_model_list,
 )
 from claude_swap.switcher import ClaudeAccountSwitcher
 
@@ -1253,6 +1254,13 @@ def _priority_command(argv: list[str]) -> None:
         sys.exit(130)
 
 
+def _model_option(value: str) -> str:
+    """Parse a model selection without including rejected input in the error."""
+    if not valid_model_list(value):
+        raise argparse.ArgumentTypeError("expects a model name or comma-separated model names")
+    return value
+
+
 def _auto_command(argv: list[str]) -> None:
     """Handle `cswap auto [--once] [--json] [...]`.
 
@@ -1337,6 +1345,7 @@ Defaults live in settings.json in the backup root; flags override them.
     )
     parser.add_argument(
         "--model",
+        type=_model_option,
         metavar="NAMES",
         help=(
             "Also switch when a per-model weekly limit is hit, not just the "
@@ -2186,6 +2195,7 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
     )
     parser.add_argument(
         "--model",
+        type=_model_option,
         metavar="NAMES",
         help=(
             "With 'switch --strategy': also count these models' per-model "

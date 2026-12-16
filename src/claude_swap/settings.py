@@ -391,7 +391,8 @@ def parse_model_names(value: str | None) -> tuple[str, ...]:
     return tuple(seen.values())
 
 
-def _valid_model_list(value: object) -> bool:
+def valid_model_list(value: object) -> bool:
+    """Check every name in a model list without changing its spelling."""
     if not isinstance(value, str) or not value.isprintable():
         return False
     names = [name for part in value.split(",") if (name := part.strip())]
@@ -444,9 +445,8 @@ def _clamped(settings: AutoSwitchSettings) -> AutoSwitchSettings:
             else:
                 kwargs[spec.field] = bool(value)
         elif spec.kind == "string":
-            # A non-empty string keeps as-is; anything else reverts to default
-            # (None) so a null/garbage settings.json value disables the filter.
-            kwargs[spec.field] = value if isinstance(value, str) and value else spec.default
+            # The model filter is optional. Invalid stored names act like no filter.
+            kwargs[spec.field] = value if valid_model_list(value) else spec.default
         else:  # choice
             if value not in spec.choices:
                 _logger.warning(
@@ -556,7 +556,10 @@ def log_unrecognized_keys(backup_root: Path) -> None:
 
 def load_settings(backup_root: Path) -> AutoSwitchSettings:
     """Load the autoswitch section; missing/corrupt file or fields → defaults."""
-    raw = _read_raw(settings_path(backup_root))
+    return _load_autoswitch(_read_raw(settings_path(backup_root)))
+
+
+def _load_autoswitch(raw: dict) -> AutoSwitchSettings:
     section = raw.get("autoswitch")
     if not isinstance(section, dict):
         return AutoSwitchSettings()
@@ -865,7 +868,7 @@ def parse_setting_value(spec: SettingSpec, raw_value: str):
                 f"{spec.dotted} expects a non-empty value; use "
                 f"'cswap config unset {spec.dotted}' to clear it"
             )
-        if spec.dotted == "autoswitch.model" and not _valid_model_list(value):
+        if spec.dotted == "autoswitch.model" and not valid_model_list(value):
             raise ConfigError(f"{spec.dotted} expects a model name or comma-separated model names")
         return value
     try:
@@ -977,7 +980,7 @@ def effective_settings(
     """
     raw = _read_raw(settings_path(backup_root))
     loaded = {
-        "autoswitch": load_settings(backup_root),
+        "autoswitch": _load_autoswitch(raw),
         "claude": load_claude_settings(backup_root),
         "ui": load_ui_settings(backup_root),
         "run": load_run_settings(backup_root),
@@ -989,10 +992,11 @@ def effective_settings(
         section = raw.get(spec.section)
         is_set = isinstance(section, dict) and spec.json_key in section
         value = getattr(loaded[spec.section], spec.field)
-        if for_display and is_set and spec.dotted == "autoswitch.model":
-            stored = section[spec.json_key]
-            if stored is not None and not _valid_model_list(stored):
-                value = "<redacted>"
+        if (
+            for_display and is_set and spec.dotted == "autoswitch.model"
+            and section[spec.json_key] is not None and value is None
+        ):
+            value = "<redacted>"
         rows.append((spec, value, is_set))
     return rows
 
