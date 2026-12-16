@@ -119,7 +119,7 @@ class UpdateSettings:
     """Update policy (``updates`` section). ``check`` enables the daily update
     hint and permits ``cswap upgrade`` for registry installs."""
 
-    check: bool = True
+    check: bool = False
 
 
 @dataclass(frozen=True)
@@ -709,9 +709,8 @@ def explicit_share_history(backup_root: Path) -> bool | None:
 
 
 def load_update_settings(backup_root: Path) -> UpdateSettings:
-    """Use defaults for an absent root. Require readable settings in an existing root."""
+    """Enable updates only from an explicit boolean in readable settings."""
     check = UpdateSettings().check
-    found = False
     path = backup_root
     try:
         try:
@@ -739,14 +738,13 @@ def load_update_settings(backup_root: Path) -> UpdateSettings:
                 check = section.get("check", check)
                 if not isinstance(check, bool):
                     raise ValueError("updates.check is not a boolean")
-                found = True
         path = backup_root
         if not os.path.samestat(root, backup_root.lstat()):
             raise ValueError("update settings root changed during read")
     except (OSError, ValueError, RecursionError):
         _logger.warning("Could not load update settings from %s; updates are disabled", path)
         return UpdateSettings(check=False)
-    return UpdateSettings(check=found and check)
+    return UpdateSettings(check=check)
 
 
 def load_usage_settings(backup_root: Path) -> UsageSettings:

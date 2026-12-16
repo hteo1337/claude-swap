@@ -22,6 +22,17 @@ from claude_swap.update_check import (
 
 pytestmark = pytest.mark.usefixtures("registry_dist")
 
+@pytest.fixture(autouse=True)
+def current_update_opt_in(tmp_path, monkeypatch):
+    from claude_swap import paths
+    from claude_swap.settings import set_setting
+
+    root = tmp_path / "opted-in-settings"
+    monkeypatch.setattr(paths, "get_backup_root", lambda: root)
+    monkeypatch.setattr(paths, "get_legacy_backup_root", lambda: tmp_path / "absent-legacy")
+    set_setting(root, "updates.check", "true")
+
+
 
 def _make_pypi_response(version: str) -> MagicMock:
     data = json.dumps({"info": {"version": version}}).encode()
@@ -1049,26 +1060,26 @@ def test_false_update_setting_refuses_explicit_upgrade(tmp_path, capsys, install
     assert "disabled by updates.check" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("current_enabled", [None, True])
-def test_passive_check_honors_legacy_opt_out(tmp_path, current_enabled):
+@pytest.mark.parametrize("gate", ["passive", "upgrade"])
+@pytest.mark.parametrize("legacy_policy", ["true", "false"])
+def test_separate_legacy_settings_block_updates(tmp_path, capsys, gate, legacy_policy):
     from claude_swap.settings import set_setting
 
     legacy = tmp_path / "legacy"
     current = tmp_path / "current"
-    set_setting(legacy, "updates.check", "false")
-    if current_enabled:
-        set_setting(current, "updates.check", "true")
+    set_setting(legacy, "updates.check", legacy_policy)
+    set_setting(current, "updates.check", "true")
+    _assert_updates_blocked(gate, legacy, current, capsys)
 
-    with patch("claude_swap.paths.get_backup_root", return_value=current), \
-         patch("claude_swap.paths.get_legacy_backup_root", return_value=legacy), \
-         patch("claude_swap.update_check._detect_install_method", return_value=None), \
-         patch("claude_swap.update_check.urllib.request.urlopen") as network, \
-         patch("claude_swap.update_check.subprocess.run") as run:
-        network.return_value = _make_pypi_response("9.0.0")
-        assert check_for_update("0.3.2") is None
 
-    network.assert_not_called()
-    run.assert_not_called()
+@pytest.mark.parametrize("gate", ["passive", "upgrade"])
+@pytest.mark.parametrize("contents", [None, '{}', '{"updates": {}}'])
+def test_missing_update_opt_in_blocks_updates(tmp_path, capsys, gate, contents):
+    current = tmp_path / "current"
+    if contents is not None:
+        current.mkdir()
+        (current / "settings.json").write_text(contents, encoding="utf-8")
+    _assert_updates_blocked(gate, tmp_path / "legacy", current, capsys)
 
 
 @pytest.mark.parametrize("gate", ["passive", "upgrade"])
@@ -1129,6 +1140,10 @@ def test_unavailable_settings_root_blocks_updates(tmp_path, monkeypatch, capsys,
     import os
 
     root = tmp_path / root_name
+    if root_name == "legacy":
+        from claude_swap.settings import set_setting
+
+        set_setting(tmp_path / "current", "updates.check", "true")
     if state in ("dangling", "symlink"):
         target = tmp_path / "target"
         if state == "symlink":
@@ -1144,7 +1159,7 @@ def test_unavailable_settings_root_blocks_updates(tmp_path, monkeypatch, capsys,
         root.write_text("{}", encoding="utf-8")
     else:
         root.mkdir()
-        (root / "settings.json").write_text("{}", encoding="utf-8")
+        (root / "settings.json").write_text('{"updates": {"check": true}}', encoding="utf-8")
         real_scandir = os.scandir
 
         def scandir(path):
