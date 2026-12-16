@@ -202,7 +202,7 @@ def migrate_macos_keyring_to_security(switcher: "ClaudeAccountSwitcher") -> bool
                 value = macos_keychain.get_password(KEYRING_SERVICE, username)
         except Exception as e:  # noqa: BLE001
             switcher._logger.warning(
-                f"macos_keyring_to_security: read of {username} failed: {exception_summary(e)}"
+                'macos_keyring_to_security: read of %s failed: %s', username, exception_summary(e)
             )
             if isinstance(e, macos_keychain.KeychainTimeout):
                 timed_out = True
@@ -219,9 +219,7 @@ def migrate_macos_keyring_to_security(switcher: "ClaudeAccountSwitcher") -> bool
             macos_keychain.delete_password(KEYRING_SERVICE, username)
         except Exception as e:  # noqa: BLE001 - best effort
             switcher._logger.warning(
-                f"macos_keyring_to_security: legacy keyring entry {username} was "
-                f"left behind (delete failed: {exception_summary(e)}); harmless — remove manually or "
-                "via purge"
+                'macos_keyring_to_security: legacy keyring entry %s was left behind (delete failed: %s); harmless — remove manually or via purge', username, exception_summary(e)
             )
 
     migrated = 0
@@ -282,7 +280,7 @@ def migrate_macos_keyring_to_security(switcher: "ClaudeAccountSwitcher") -> bool
                 readback = switcher._kc_read_backup(account_num, email)
         except Exception as e:  # noqa: BLE001
             switcher._logger.warning(
-                f"macos_keyring_to_security: write/read-back for {canonical} failed: {exception_summary(e)}"
+                'macos_keyring_to_security: write/read-back for %s failed: %s', canonical, exception_summary(e)
             )
             # A partial/garbage security item must not shadow the still-intact
             # legacy entry. Drop it; the retry rewrites it.
@@ -293,8 +291,7 @@ def migrate_macos_keyring_to_security(switcher: "ClaudeAccountSwitcher") -> bool
 
         if readback != creds:
             switcher._logger.warning(
-                f"macos_keyring_to_security: read-back mismatch for {canonical}; "
-                "leaving the legacy entry in place"
+                'macos_keyring_to_security: read-back mismatch for %s; leaving the legacy entry in place', canonical
             )
             if not file_fallback:
                 switcher._delete_backup_keychain_quiet(account_num, email)
@@ -373,7 +370,7 @@ def run_migrations(switcher: "ClaudeAccountSwitcher") -> None:
             completed = fn(switcher)
         except Exception as e:  # noqa: BLE001 - migrations must never brick the tool
             switcher._logger.warning(
-                f"Migration {migration_id} did not complete (will retry): {exception_summary(e)}"
+                'Migration %s did not complete (will retry): %s', migration_id, exception_summary(e)
             )
             continue
         if completed:
@@ -381,6 +378,5 @@ def run_migrations(switcher: "ClaudeAccountSwitcher") -> None:
                 _mark_applied(switcher, migration_id)
             except Exception as e:  # noqa: BLE001
                 switcher._logger.warning(
-                    f"Migration {migration_id} ran but recording it failed "
-                    f"(will re-run next time): {exception_summary(e)}"
+                    'Migration %s ran but recording it failed (will re-run next time): %s', migration_id, exception_summary(e)
                 )

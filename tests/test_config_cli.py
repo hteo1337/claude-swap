@@ -118,13 +118,10 @@ class TestConfigList:
         assert "(default)" in hysteresis_line
         assert "hysteresisPCT" not in out
         assert (
-            "settings.json: 'autoswitch.hysteresisPCT' is not a key this version "
-            "reads, so it has no effect; did you mean autoswitch.hysteresisPct?"
+            "settings.json: An unknown key has no effect; did you mean autoswitch.hysteresisPct?"
         ) in err
-        assert (
-            "settings.json: 'autoswitch.futureKnob' is not a key this version "
-            "reads, so it has no effect"
-        ) in err
+        assert "settings.json: An unknown key has no effect" in err
+        assert "futureKnob" not in err
         assert "did you mean autoswitch.futureKnob" not in err
 
     def test_list_is_quiet_when_every_key_is_read(self, temp_home, capsys):

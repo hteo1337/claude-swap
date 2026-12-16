@@ -2349,7 +2349,7 @@ class TestImportUsage:
         _seed_account(s, 2, "bob@example.com")
         bad = _usage_row("bob@example.com")
         bad["usageAgeSeconds"] = -5
-        with pytest.raises(TransferError, match="usageAgeSeconds for bob@example.com"):
+        with pytest.raises(TransferError, match=r"usageAgeSeconds for b\*\*\*@e\*\*\*"):
             self._import(
                 s, temp_home, _usage_document(_usage_row("alice@example.com"), bad)
             )

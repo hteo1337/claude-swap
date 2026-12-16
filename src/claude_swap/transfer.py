@@ -17,6 +17,7 @@ from claude_swap.diagnostics import (
     authored_message,
     diagnostic_choice,
     diagnostic_id,
+    diagnostic_json_type,
     exception_summary,
 )
 from claude_swap import __version__
@@ -115,7 +116,7 @@ def _validate_imported_account(switcher: ClaudeAccountSwitcher, account: dict) -
                         '{} for {} must be a string, got {}',
                         diagnostic_choice(field, "organizationUuid", "organizationName", "uuid", "added", "alias"),
                         diagnostic_id(email, email=True),
-                        diagnostic_id(type(account[field]).__name__),
+                        diagnostic_json_type(account[field]),
                     )
                 )
 
@@ -505,13 +506,13 @@ def import_accounts(
         if alias:
             alias_key = normalize_alias(alias)  # already validated in pass-1 above
             if alias_key in seen_aliases:
-                raise TransferError(authored_message('duplicate alias in export: {}', diagnostic_id(alias_key)))
+                raise TransferError(authored_message("duplicate alias in export"))
             seen_aliases.add(alias_key)
             owner = local_aliases.get(alias_key)
             if owner is not None and owner != (email, org_uuid):
                 _eprint(
-                    f"Warning: alias '{alias_key}' for {email} already used by an "
-                    "existing account, dropping the imported alias"
+                    "Warning: an existing account already uses this alias; "
+                    "dropping the imported alias"
                 )
                 alias = None
             else:

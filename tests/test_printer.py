@@ -322,3 +322,14 @@ class TestEntryAssertionsCatchAPoisonedGlobal:
         monkeypatch.setattr(printer, "_theme", "light")
         with pytest.raises(AssertionError, match="latched the theme"):
             self._invoke_guard()
+
+
+def test_warning_rejects_dynamic_templates_and_raw_string_arguments(capsys):
+    marker = "synthetic-warning-input-marker"
+    joined = " ".join(("Unknown input:", marker))
+    printer.warning(joined)
+    printer.warning("Safe template: {}", marker)
+    printed = capsys.readouterr().out
+    assert "Diagnostic warning omitted" in printed
+    assert "Safe template: <redacted>" in printed
+    assert marker not in printed

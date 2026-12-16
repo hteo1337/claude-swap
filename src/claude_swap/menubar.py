@@ -30,7 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import ClassVar
 
-from claude_swap.diagnostics import authored_message, exception_summary, public_error_message
+from claude_swap.diagnostics import authored_message, diagnostic_choice, diagnostic_id, exception_summary, public_error_message
 from claude_swap import launch_agent, oauth, pace
 from claude_swap.exceptions import ClaudeSwitchError, CredentialReadError
 from claude_swap.fsutil import atomic_write_text
@@ -521,15 +521,23 @@ def format_usage_log(email: str, usage: dict | str | None) -> str | None:
         pct = _window_pct(usage, key)
         if pct is None:
             continue
-        window = usage.get(key)  # a dict — _window_pct found a numeric pct in it
+        window = usage.get(key)
         clock = window.get("clock") if isinstance(window, dict) else None
-        seg = f"{label} {pct:.0f}%"
-        if clock:
-            seg += f" (resets {clock})"
-        parts.append(seg)
+        segment = authored_message("{} {:.0f}%", diagnostic_choice(label, "5h", "7d"), pct)
+        if type(clock) is str and len(clock) <= 24:
+            for fmt in ("%H:%M", "%b %d %H:%M", "%b %d"):
+                try:
+                    datetime.strptime("2000 " + clock, "%Y " + fmt)
+                except ValueError:
+                    continue
+                segment = authored_message("{} (resets {})", segment, diagnostic_choice(clock, clock))
+                break
+        parts.append(segment)
     if not parts:
         return None
-    return f"usage {email}: " + " · ".join(parts)
+    if len(parts) == 1:
+        return authored_message("usage {}: {}", diagnostic_id(email, email=True), parts[0])
+    return authored_message("usage {}: {} · {}", diagnostic_id(email, email=True), *parts)
 
 
 def _usage_log_key(usage: dict | str | None) -> tuple[float | None, float | None]:
@@ -724,25 +732,25 @@ def framework_build_warning(
         install_method = _detect_install_method()
 
     if install_method == "uv":
-        remedy = (
+        remedy = authored_message(
             "  uv tool install --managed-python --force 'claude-swap[menubar]'"
         )
     elif install_method == "pipx":
-        remedy = (
+        remedy = authored_message(
             "  Reinstall against a non-framework interpreter, e.g. one from "
             "`uv python install 3.13`:\n"
             "  pipx install --force --python <that python> 'claude-swap[menubar]'"
         )
     else:
-        remedy = (
+        remedy = authored_message(
             "  Reinstall against a non-framework interpreter "
             "(uv-managed ones are; Homebrew and python.org are not)."
         )
 
-    return (
+    return authored_message(
         "This is a framework build of Python, which on macOS 26 has been "
         "observed not to draw the menu bar icon: the process runs and logs "
-        "nothing, but no status item appears.\n" + remedy
+        "nothing, but no status item appears.\n{}", remedy
     )
 
 
@@ -785,7 +793,7 @@ def run(switcher) -> int:
         # would sit in a block buffer for the life of the process, and the
         # install output points the user at the .err file anyway. stderr stays
         # line-buffered even when redirected, so it lands immediately.
-        warning(_warn, file=sys.stderr)
+        warning('{}', _warn, file=sys.stderr)
 
     # rumps never sets an activation policy, so under a framework Python the
     # process launches as a regular app and parks a "Python" icon in the Dock
@@ -893,7 +901,7 @@ def run(switcher) -> int:
                     continue
                 line = format_usage_log(email, last_good)
                 if line:
-                    self.switcher._logger.info(line)
+                    self.switcher._logger.info('%s', line)
                     self._last_usage_log[num] = key
 
         def on_refresh_tick(self, _timer):

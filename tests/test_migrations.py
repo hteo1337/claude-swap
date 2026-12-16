@@ -207,9 +207,9 @@ class TestMacosKeyringToSecurity:
         assert switcher._read_account_credentials("1", EMAIL) == "sekret"
         assert block_real_keychain.get_password(KEYRING_SERVICE, LEGACY_USER) == "sekret"
         warnings = " ".join(
-            str(c.args[0]) for c in switcher._logger.warning.call_args_list
+            c.args[0] % c.args[1:] for c in switcher._logger.warning.call_args_list
         )
-        assert "left behind" in warnings and LEGACY_USER in warnings
+        assert "left behind" in warnings and "KeychainError" in warnings
 
     def test_account_none_item_is_used_when_the_email_is_unique(
         self, temp_home, block_real_keychain

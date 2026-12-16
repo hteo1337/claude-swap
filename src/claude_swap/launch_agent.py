@@ -73,7 +73,7 @@ WORKER_FLAG = "--foreground"
 # login only: macOS still lets the user's own `launchctl bootstrap` through, so
 # a start is allowed to proceed, but it has to say that this is where the
 # login start was turned off.
-SYSTEM_SETTINGS_HINT = (
+SYSTEM_SETTINGS_HINT = authored_message(
     "System Settings → General → Login Items & Extensions → Allow in the Background"
 )
 

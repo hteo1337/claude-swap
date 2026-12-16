@@ -554,17 +554,17 @@ class TestUnrecognizedKeys:
         (item,) = unrecognized_keys(tmp_path)
         assert item == UnrecognizedKey("autoswitch.threshold", "autoswitch.threshold")
         assert item.describe() == (
-            "'autoswitch.threshold' is not a key this version reads, so it has "
-            "no effect; it belongs inside 'autoswitch' as 'threshold'"
+            "'autoswitch.threshold' has no effect here; move it inside 'autoswitch' as 'threshold'"
         )
         assert load_settings(tmp_path) == AutoSwitchSettings()
 
-    def test_key_is_quoted_so_stray_whitespace_shows(self, tmp_path: Path):
+    def test_unknown_key_with_whitespace_is_omitted(self, tmp_path: Path):
         settings_path(tmp_path).write_text(
             json.dumps({"autoswitch": {"threshold ": 80, "a\nb": 1}})
         )
         spaced, broken = (item.describe() for item in unrecognized_keys(tmp_path))
-        assert spaced.startswith("'autoswitch.threshold ' is not a key")
+        assert spaced.startswith("An unknown key has no effect")
+        assert "threshold '" not in spaced
         assert spaced.endswith("did you mean autoswitch.threshold?")
         assert "\n" not in broken
 
@@ -587,17 +587,15 @@ class TestUnrecognizedKeys:
         settings_path(tmp_path).write_text(json.dumps({"autoswitch": "best"}))
         assert unrecognized_keys(tmp_path) == []
 
-    def test_log_names_each_ignored_key(self, tmp_path: Path, caplog):
+    def test_log_warns_without_showing_unrecognized_keys(self, tmp_path: Path, caplog):
         settings_path(tmp_path).write_text(json.dumps({
-            "autoswitch": {"hysteresisPCT": 5, "futureKnob": True},
+            "autoswitch": {"hysteresisPCT": 5, "sk-ant-oat01-synthetic-settings-marker": True},
         }))
         with caplog.at_level(logging.WARNING, logger="claude-swap"):
             log_unrecognized_keys(tmp_path)
         assert _settings_warnings(caplog) == [
-            "settings.json: 'autoswitch.hysteresisPCT' is not a key this version "
-            "reads, so it has no effect; did you mean autoswitch.hysteresisPct?",
-            "settings.json: 'autoswitch.futureKnob' is not a key this version "
-            "reads, so it has no effect",
+            "settings.json: An unknown key has no effect; did you mean autoswitch.hysteresisPct?",
+            "settings.json: An unknown key has no effect",
         ]
 
     def test_loading_does_not_log_ignored_keys(self, tmp_path: Path, caplog):

@@ -656,7 +656,7 @@ class TestCLI:
         # worst case: it survives reboots and shows nothing. See issue #310.
         self._service_harness(monkeypatch, ["cswap", "menubar", "--install-service"])
         monkeypatch.setattr(
-            "claude_swap.menubar.framework_build_warning", lambda *a: "3.14 draws nothing"
+            "claude_swap.menubar.framework_build_warning", lambda *a: authored_message("3.14 draws nothing")
         )
 
         with pytest.raises(SystemExit):
@@ -2255,7 +2255,7 @@ class TestDesktopCommand:
         with self._opened(started=True):
             cli._desktop_command(["2"])
         assert (
-            "Last signed in as Account-1 (home@x.com), not work@co.com"
+            "Last signed in as Account-1 (h***@x***), not w***@c***"
             in capsys.readouterr().out
         )
 
@@ -2302,7 +2302,7 @@ class TestDesktopCommand:
         lines = out.splitlines()
         assert "1: home@x.com   never opened" in lines[1]
         assert "2: work@co.com  open" in lines[2] and "2 MB" in lines[2]
-        assert "an account cswap does not manage, not work@co.com" in lines[3]
+        assert "an account cswap does not manage, not w***@c***" in lines[3]
         assert "no account's: gone_x.com" in out
 
     def test_list_says_when_open_windows_cannot_be_told(self, capsys):
@@ -2890,7 +2890,7 @@ class TestRunAutoResolve:
         assert calls == []
         captured = capsys.readouterr()
         assert captured.out == ""
-        assert "Error: Mapped account ghost@co.com no longer exists" in captured.err
+        assert "Error: Mapped account g***@c*** no longer exists" in captured.err
         assert "--require-session" in captured.err
         assert "Pass an account" in captured.err
         assert "cswap map" in captured.err
@@ -3066,7 +3066,7 @@ class TestRcCommand:
         ("typed", "message"),
         [
             ("2 laptop -n desk", "the name is given twice"),
-            ("2 my laptop", "unexpected argument: laptop"),
+            ("2 my laptop", "unexpected positional argument"),
             # `--debug` is ours and takes no value. Claude's goes after `--`.
             ("2 --debug=api", "--debug"),
         ],
@@ -3449,3 +3449,27 @@ class TestPersonAtTerminal:
         args = cli.argparse.Namespace(json=False, menubar=False)
         with patch.object(sys.stdin, "isatty", side_effect=ValueError("closed")):
             assert cli._person_at_terminal(args) is False
+
+
+def test_malformed_slot_reports_the_option_without_the_value(monkeypatch, capsys):
+    marker = "sk-ant-oat01-synthetic-argument-marker"
+    monkeypatch.setattr(sys, "argv", ["cswap", "add-token", "synthetic-token", "--slot", marker])
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+
+    assert exc.value.code == 2
+    stderr = capsys.readouterr().err
+    assert marker not in stderr
+    assert "--slot" in stderr and "integer" in stderr
+
+
+def test_config_subparser_redacts_unrecognized_arguments(monkeypatch, capsys):
+    marker = "sk-ant-oat01-synthetic-config-argument-marker"
+    monkeypatch.setattr(sys, "argv", ["cswap", "config", "list", marker])
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+
+    assert exc.value.code == 2
+    assert marker not in capsys.readouterr().err

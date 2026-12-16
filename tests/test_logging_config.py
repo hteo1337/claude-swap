@@ -163,3 +163,42 @@ def test_file_and_console_handlers_bound_exception_diagnostics(tmp_path, capsys)
         for handler in logger.handlers[:]:
             handler.close()
             logger.removeHandler(handler)
+
+
+def test_preformatted_exception_text_is_omitted_from_both_handlers(tmp_path, capsys):
+    logger = setup_logging(tmp_path, debug=True)
+    marker = "synthetic-preformatted-log-marker"
+    try:
+        try:
+            raise OSError(marker)
+        except OSError as exc:
+            logger.warning("Read failed: %s", str(exc), exc_info=True)
+            joined = " ".join(("Joined detail:", str(exc)))
+            logger.warning(joined, exc_info=True, stack_info=True)
+        for text in (capsys.readouterr().err, (tmp_path / "claude-swap.log").read_text()):
+            assert marker not in text
+            assert "Read failed:" in text
+            assert "Traceback" not in text and "Joined detail:" not in text
+    finally:
+        for handler in logger.handlers[:]:
+            handler.close()
+            logger.removeHandler(handler)
+
+
+def test_unknown_setting_key_does_not_reach_either_handler(tmp_path, capsys):
+    import json
+
+    from claude_swap.settings import log_unrecognized_keys, settings_path
+
+    marker = "sk-ant-oat01-synthetic-settings-log-marker"
+    settings_path(tmp_path).write_text(json.dumps({marker: True}))
+    logger = setup_logging(tmp_path, debug=True)
+    try:
+        log_unrecognized_keys(tmp_path)
+        for text in (capsys.readouterr().err, (tmp_path / "claude-swap.log").read_text()):
+            assert "An unknown key has no effect" in text
+            assert marker not in text
+    finally:
+        for handler in logger.handlers[:]:
+            handler.close()
+            logger.removeHandler(handler)

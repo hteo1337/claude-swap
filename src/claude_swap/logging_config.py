@@ -5,9 +5,9 @@ import os
 import stat
 from contextlib import contextmanager
 from logging.handlers import RotatingFileHandler
-from pathlib import Path, PurePath
+from pathlib import Path
 
-from claude_swap.diagnostics import public_error_message
+from claude_swap.diagnostics import diagnostic_argument, literal_diagnostic_template
 
 
 _LOG_NAME = "claude-swap.log"
@@ -110,28 +110,26 @@ class _LazyDirRotatingFileHandler(RotatingFileHandler):
 class _DiagnosticFilter(logging.Filter):
     """Strip tracebacks and render exception arguments before any handler formats them."""
 
-    @staticmethod
-    def _argument(value):
-        if isinstance(value, BaseException):
-            return public_error_message(value)
-        if isinstance(value, (str, int, float, PurePath)) or value is None:
-            return value
-        return type(value).__name__
-
     def filter(self, record: logging.LogRecord) -> bool:
-        record.msg = self._argument(record.msg)
-        if isinstance(record.args, dict):
-            record.args = {key: self._argument(value) for key, value in record.args.items()}
-        else:
-            record.args = tuple(self._argument(value) for value in (record.args or ()))
-        if record.exc_info or record.exc_text:
-            cause = record.exc_info[1] if record.exc_info else None
-            try:
-                message = record.getMessage()
-            except (TypeError, ValueError):
-                message = "Diagnostic formatting failed"
-            record.msg = f"{message} ({public_error_message(cause)})"
+        template = literal_diagnostic_template(
+            record.pathname, record.lineno,
+            (record.levelname.lower(), "log", "warn", "exception"),
+            record.msg,
+        )
+        if template is None:
+            record.msg = "Diagnostic message omitted"
             record.args = ()
+        else:
+            record.msg = template
+            if isinstance(record.args, dict):
+                record.args = {key: diagnostic_argument(value) for key, value in record.args.items()}
+            else:
+                record.args = tuple(diagnostic_argument(value) for value in (record.args or ()))
+            try:
+                record.getMessage()
+            except (TypeError, ValueError, KeyError, OverflowError):
+                record.msg = "Diagnostic formatting failed"
+                record.args = ()
         record.exc_info = None
         record.exc_text = None
         record.stack_info = None

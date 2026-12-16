@@ -13,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 
-from claude_swap.diagnostics import public_error_message
+from claude_swap.diagnostics import diagnostic_argument, literal_diagnostic_template, public_error_message
 
 # ANSI escape codes -- structural, theme-independent
 _RESET = "\033[0m"
@@ -199,14 +199,22 @@ def error(msg: str | BaseException) -> None:
     print(_style(_diagnostic_line(msg), _pal("red")), file=sys.stderr)
 
 
-def warning(msg: str | BaseException, *, file=None) -> None:
-    """Print a warning message (yellow).
-
-    ``file`` routes it elsewhere than stdout — stderr for anything a
-    long-running process emits, since stderr stays line-buffered when it is
-    redirected to a file and stdout does not.
-    """
-    print(_style(_diagnostic_line(msg), _pal("yellow")), file=file)
+def warning(template: str, *fields: object, file=None) -> None:
+    """Print a source-authored warning with bounded template fields."""
+    caller = sys._getframe(1)
+    source = literal_diagnostic_template(
+        caller.f_code.co_filename, caller.f_lineno, ("warning", "print_warning"), template,
+    )
+    if source is None:
+        message = "Diagnostic warning omitted"
+    elif fields:
+        try:
+            message = source.format(*(diagnostic_argument(field) for field in fields))
+        except (TypeError, ValueError, IndexError, KeyError):
+            message = "Diagnostic warning formatting failed"
+    else:
+        message = source
+    print(_style(message, _pal("yellow")), file=file)
 
 
 # --- Display helpers for process detection ---

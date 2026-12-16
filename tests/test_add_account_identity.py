@@ -310,14 +310,12 @@ def test_CONTROL_org_slot_still_refuses_a_different_email(
     assert "7" not in s._get_sequence_data().get("accounts", {})
 
 
-def test_org_mismatch_message_names_both_organizations(
+def test_org_mismatch_message_omits_unverified_organization(
     temp_home: Path, mock_claude_config: Path,
 ):
     """When only the org differs, ``seen == email``, so a message built from
     the email alone reads as if the SAME address disagreed with itself. It
-    must name the two conflicting organizations instead, the way
-    ``_reject_live_api_key_capture`` and the stash path name their specific
-    conflicting values."""
+    must explain the organization conflict without printing an unverified identifier."""
     s = _switcher(temp_home, mock_claude_config, "ax@example.com", org="org-A")
 
     with patch.object(s, "_read_capture_credentials", return_value=CREDS), \
@@ -328,9 +326,8 @@ def test_org_mismatch_message_names_both_organizations(
             s.add_account(slot=7, assume_yes=True)
 
     msg = str(e.value)
-    assert "org-A" in msg and "org-B" in msg, (
-        f"the org-mismatch refusal must name both organizations, got: {msg!r}"
-    )
+    assert "a different organization" in msg and "organization <invalid id>" in msg
+    assert "org-A" not in msg and "org-B" not in msg
 
 
 def test_org_mismatch_message_offers_a_way_out_for_either_stale_side(
@@ -354,7 +351,7 @@ def test_org_mismatch_message_offers_a_way_out_for_either_stale_side(
 
     msg = str(e.value)
     named, _, way_out = msg.partition("Nothing was changed.")
-    assert "organization org-A" in named and "organization org-B" in named, msg
+    assert "a different organization" in named and "organization <invalid id>" in named
     assert "Log in again" in way_out, msg
     assert "org-A" not in way_out and "org-B" not in way_out, msg
     assert "7" not in s._get_sequence_data().get("accounts", {})
@@ -375,16 +372,15 @@ def test_org_mismatch_message_names_a_personal_account_as_such(
             s.add_account(slot=7, assume_yes=True)
 
     msg = str(e.value)
-    assert "belongs to organization org-B" in msg, msg
+    assert "belongs to a different organization" in msg
+    assert "org-B" not in msg
     assert "the config names your personal account" in msg, msg
 
 
-def test_email_mismatch_message_still_names_both_addresses(
+def test_email_mismatch_message_masks_the_claimed_address(
     temp_home: Path, mock_claude_config: Path,
 ):
-    """CONTROL for the message test above: when the EMAIL differs, the
-    message is coherent today (it names the two different addresses) -- this
-    must not regress while fixing the org arm."""
+    """The message reports the email mismatch and masks the configured identity."""
     s = _switcher(temp_home, mock_claude_config, "ax@example.com")
 
     with patch.object(s, "_read_capture_credentials", return_value=CREDS), \
@@ -395,7 +391,8 @@ def test_email_mismatch_message_still_names_both_addresses(
             s.add_account(slot=7, assume_yes=True)
 
     msg = str(e.value)
-    assert "ax@example.com" in msg and "other@example.com" in msg
+    assert "a***@e***" in msg and "a different email" in msg
+    assert "ax@example.com" not in msg and "other@example.com" not in msg
 
 
 def test_CONTROL_personal_account_empty_org_still_registers(
@@ -830,3 +827,39 @@ def test_a_config_torn_mid_rewrite_in_that_window_is_refused_not_a_crash(
             s.add_account(slot=7, assume_yes=True)
 
     assert "7" not in s._get_sequence_data().get("accounts", {})
+
+
+@pytest.mark.no_oauth_profile_fake
+@pytest.mark.parametrize("match", [False, True])
+def test_add_cli_does_not_render_oauth_profile_identifier(
+    temp_home, mock_claude_config, monkeypatch, capsys, match,
+):
+    import io
+    import sys
+
+    from claude_swap import cli, oauth
+
+    switcher = _switcher(temp_home, mock_claude_config, "ax@example.com")
+    claimed = "8d6ad0c5-5238-4768-8fee-ed54422a591a"
+    marker = "sk-ant-oat01-synthetic-profile-marker"
+    config_path = switcher._get_claude_config_path()
+    config_path.write_text(json.dumps({"oauthAccount": {
+        "emailAddress": "ax@example.com", "accountUuid": claimed,
+    }}))
+    profile = {"account": {"uuid": claimed if match else marker, "email": "ax@example.com"}}
+    monkeypatch.setattr(oauth, "open_no_redirect", lambda *a, **k: io.BytesIO(json.dumps(profile).encode()))
+    monkeypatch.setattr(switcher, "_read_capture_credentials", lambda: CREDS)
+    monkeypatch.setattr(cli, "ClaudeAccountSwitcher", lambda **kwargs: switcher)
+    monkeypatch.setattr(sys, "argv", ["cswap", "add", "--slot", "7"])
+
+    if match:
+        cli.main()
+    else:
+        with pytest.raises(SystemExit) as exc:
+            cli.main()
+        assert exc.value.code == 1
+    assert ("7" in switcher._get_sequence_data()["accounts"]) == match
+    output = capsys.readouterr()
+    assert marker not in output.err
+    if not match:
+        assert "does not belong" in output.err

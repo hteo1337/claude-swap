@@ -38,8 +38,7 @@ from pathlib import Path
 from claude_swap.diagnostics import (
     authored_message,
     diagnostic_choice,
-    diagnostic_id,
-    diagnostic_ids,
+    diagnostic_labels,
     exception_summary,
 )
 from claude_swap.exceptions import ConfigError
@@ -325,20 +324,18 @@ class UnrecognizedKey:
     suggestion: str | None = None
 
     def describe(self) -> str:
-        # Display only bounded setting identifiers from the file.
-        if self.suggestion is None:
-            hint = ""
-        elif self.suggestion == self.dotted:
+        suggestion = diagnostic_choice(self.suggestion, *_SECTION_KEYS, *SETTING_SPECS)
+        if suggestion is None:
+            return authored_message("An unknown key has no effect")
+        if self.suggestion == self.dotted:
             section, _, key = self.dotted.partition(".")
-            hint = f"; it belongs inside '{section}' as '{key}'"
-        else:
-            hint = f"; did you mean {self.suggestion}?"
-        key = self.dotted
-        shown = key if len(key) <= 64 and diagnostic_id(key.strip(" ")) else "unknown"
-        return (
-            f"'{shown}' is not a key this version reads, "
-            f"so it has no effect{hint}"
-        )
+            return authored_message(
+                "'{}' has no effect here; move it inside '{}' as '{}'",
+                suggestion,
+                diagnostic_choice(section, *_SECTION_KEYS),
+                diagnostic_choice(key, *_SECTION_KEYS[section]),
+            )
+        return authored_message("An unknown key has no effect; did you mean {}?", suggestion)
 
 
 def settings_path(backup_root: Path) -> Path:
@@ -784,7 +781,7 @@ def load_usage_settings(backup_root: Path) -> UsageSettings:
         if not isinstance(value, bool):
             _logger.warning(
                 "settings.json: usage.%s must be true or false, got %s; "
-                "using %s", json_key, type(value).__name__, fallback,
+                "using %s", diagnostic_choice(json_key, *_SECTION_KEYS["usage"]), type(value).__name__, fallback,
             )
             value = fallback
         values[field] = value
@@ -813,7 +810,7 @@ def setting_spec(dotted_key: str) -> SettingSpec:
             authored_message(
                 'unknown setting\n'
                 'Valid keys: {}',
-                diagnostic_ids(SETTING_SPECS),
+                diagnostic_labels(SETTING_SPECS, SETTING_SPECS),
             )
         )
     return spec
@@ -839,14 +836,14 @@ def parse_setting_value(spec: SettingSpec, raw_value: str):
             raise ConfigError(
                 authored_message(
                     '{} expects true or false (or 1/0, yes/no), received an invalid value',
-                    diagnostic_id(spec.dotted),
+                    diagnostic_choice(spec.dotted, *SETTING_SPECS),
                 )
             )
         return parsed
     if spec.kind == "choice":
         if raw_value not in spec.choices:
             raise ConfigError(
-                authored_message('{} must be one of: {}', diagnostic_id(spec.dotted), diagnostic_ids(spec.choices))
+                authored_message('{} must be one of: {}', diagnostic_choice(spec.dotted, *SETTING_SPECS), diagnostic_labels(spec.choices, spec.choices))
             )
         return raw_value
     if spec.kind == "string":
@@ -855,8 +852,8 @@ def parse_setting_value(spec: SettingSpec, raw_value: str):
             raise ConfigError(
                 authored_message(
                     "{} expects a non-empty value; use 'cswap config unset {}' to clear it",
-                    diagnostic_id(spec.dotted),
-                    diagnostic_id(spec.dotted),
+                    diagnostic_choice(spec.dotted, *SETTING_SPECS),
+                    diagnostic_choice(spec.dotted, *SETTING_SPECS),
                 )
             )
         return value
@@ -867,21 +864,21 @@ def parse_setting_value(spec: SettingSpec, raw_value: str):
         # An optional number has no spelling for "unset" here; point at the
         # command that clears it instead of leaving "none" as a dead end.
         hint = (
-            authored_message("; use 'cswap config unset {}' to clear it", diagnostic_id(spec.dotted))
+            authored_message("; use 'cswap config unset {}' to clear it", diagnostic_choice(spec.dotted, *SETTING_SPECS))
             if spec.default is None
             else authored_message("")
         )
         raise ConfigError(
             authored_message(
                 '{} expects {}{}',
-                diagnostic_id(spec.dotted),
+                diagnostic_choice(spec.dotted, *SETTING_SPECS),
                 diagnostic_choice(noun, "an integer", "a number"),
                 hint,
             )
         ) from None
     if not spec.lo <= value <= spec.hi:
         raise ConfigError(
-            authored_message('{} must be between {:g} and {:g}', diagnostic_id(spec.dotted), spec.lo, spec.hi)
+            authored_message('{} must be between {:g} and {:g}', diagnostic_choice(spec.dotted, *SETTING_SPECS), spec.lo, spec.hi)
         )
     return value
 

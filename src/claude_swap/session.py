@@ -73,7 +73,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn
 
-from claude_swap.diagnostics import authored_message, diagnostic_id, exception_summary
+from claude_swap.diagnostics import authored_message, diagnostic_id, diagnostic_labels, exception_summary
 from claude_swap import macos_keychain, spawn
 from claude_swap.claude_locks import proper_lockfile
 from claude_swap.exceptions import (
@@ -904,23 +904,19 @@ class SessionManager:
             self._exec(claude_bin, claude_args, env=env)
         if config_dir_preset:
             warning(
-                f"CLAUDE_CONFIG_DIR is already set ({config_dir_preset}); "
-                "overriding it for this launch."
+                'CLAUDE_CONFIG_DIR is already set ({}); overriding it for this launch.', Path(config_dir_preset)
             )
 
         scrubbed = [v for v in AUTH_OVERRIDE_ENV_VARS if os.environ.get(v)]
         if scrubbed:
             warning(
-                f"Ignoring {', '.join(scrubbed)} for this session — it would "
-                f"override the selected account inside Claude Code."
+                'Ignoring {} for this session — it would override the selected account inside Claude Code.', diagnostic_labels(scrubbed, AUTH_OVERRIDE_ENV_VARS)
             )
         # Defined, not truthy: an empty value selects the default login's
         # store.
         if CREDENTIAL_STORE_ENV_VAR in os.environ:
             warning(
-                f"Ignoring {CREDENTIAL_STORE_ENV_VAR} for this session: it "
-                "would make Claude Code read its login from another "
-                "credential store than the selected account's profile."
+                "Ignoring CLAUDE_SECURESTORAGE_CONFIG_DIR for this session: it would make Claude Code read its login from another credential store than the selected account's profile."
             )
 
         session_dir, account_num, email = self.setup_session(
@@ -1299,8 +1295,7 @@ class SessionManager:
                 raise self._live_login_error(account_num)
             if outcome.error is not None:
                 warning(
-                    f"Could not refresh the token for Account-{account_num}; "
-                    "continuing with the stored credentials."
+                    'Could not refresh the token for Account-{}; continuing with the stored credentials.', diagnostic_id(account_num)
                 )
 
         with FileLock(self.switcher.lock_file, timeout=_BOOTSTRAP_LOCK_TIMEOUT):
@@ -1499,7 +1494,7 @@ class SessionManager:
         atomic_write_text(config_path, json.dumps(existing, indent=2))
 
         self._logger.info(
-            f"Bootstrapped session profile for account {account_num} at {session_dir}"
+            'Bootstrapped session profile for account %s at %s', diagnostic_id(account_num), session_dir
         )
 
     @staticmethod
@@ -1801,12 +1796,11 @@ class SessionManager:
                         # target the volume will not link to, say). The copy
                         # of old, refreshed on every launch, beats nothing.
                         self._logger.warning(
-                            f"Could not link {name} into the session ({exception_summary(e)}); "
-                            "copying it instead."
+                            'Could not link %s into the session (%s); copying it instead.', name, exception_summary(e)
                         )
                         self._copy_item(src, dest)
             except OSError as e:
-                self._logger.warning(f"Failed to share {name} into session: {exception_summary(e)}")
+                self._logger.warning('Failed to share %s into session: %s', name, exception_summary(e))
                 continue
             new_managed.append(name)
 
@@ -1849,12 +1843,11 @@ class SessionManager:
                     if is_link(staged):
                         remove_link(staged)
                         self._logger.info(
-                            f"Removed the staging link an interrupted launch "
-                            f"left at {staged}"
+                            'Removed the staging link an interrupted launch left at %s', staged
                         )
         except (LockError, OSError) as e:
             self._logger.warning(
-                f"Could not clear a staging link in {session_dir}: {exception_summary(e)}"
+                'Could not clear a staging link in %s: %s', session_dir, exception_summary(e)
             )
 
     def _can_link(self, name: str, session_dir: Path, source_root: Path) -> bool:
@@ -1904,8 +1897,7 @@ class SessionManager:
         gets every item.
         """
         self._logger.warning(
-            f"share-history: {name} cannot be linked in this profile "
-            "(Windows without a symlink privilege); the account keeps its own."
+            'share-history: %s cannot be linked in this profile (Windows without a symlink privilege); the account keeps its own.', name
         )
         if self._unlinkable_reported:
             return
@@ -1914,9 +1906,9 @@ class SessionManager:
             self._share_history_asked
             or explicit_share_history(self.switcher.backup_dir) is True
         )
-        line = f"share-history: {name} stays per-account on this Windows machine."
+        line = authored_message("share-history: {} stays per-account on this Windows machine.", Path(name))
         if asked:
-            warning(line)
+            warning('{}', line)
         else:
             print(dimmed(line))
         if name in _DIR_ITEMS:
@@ -1976,7 +1968,7 @@ class SessionManager:
             return  # bootstrap/validation owns a missing config
         if config_path.is_symlink() or not config_path.is_file():
             self._logger.warning(
-                f"Not syncing MCP servers: {config_path} is not a regular file."
+                'Not syncing MCP servers: %s is not a regular file.', config_path
             )
             return
 
@@ -1986,8 +1978,7 @@ class SessionManager:
         target = existing.get(MCP_KEY, {})
         if not isinstance(target, dict):
             self._logger.warning(
-                f"Not syncing MCP servers: the profile's {MCP_KEY} is not "
-                "an object."
+                "Not syncing MCP servers: the profile's %s is not an object.", MCP_KEY
             )
             return
         if target == source and (not share or marker.exists()):
@@ -2035,7 +2026,7 @@ class SessionManager:
                 try:
                     atomic_write_json(config_path, existing)
                 except OSError as e:
-                    self._logger.warning(f"Could not sync MCP servers: {exception_summary(e)}")
+                    self._logger.warning('Could not sync MCP servers: %s', exception_summary(e))
                     return
                 if share:
                     # Only after a successful write: an unadopted profile
@@ -2046,7 +2037,7 @@ class SessionManager:
             # OSError covers lock-machinery failures (mkdir on a read-only
             # or full filesystem); everything inside handles its own.
             self._logger.warning(
-                f"Could not sync MCP servers ({exception_summary(e)}) — skipping this launch."
+                'Could not sync MCP servers (%s) — skipping this launch.', exception_summary(e)
             )
 
     @staticmethod
@@ -2081,7 +2072,7 @@ class SessionManager:
         try:
             marker.touch()
         except OSError as e:
-            self._logger.warning(f"Could not write {marker.name}: {exception_summary(e)}")
+            self._logger.warning('Could not write %s: %s', marker.name, exception_summary(e))
 
     def _stash_displaced_mcp(self, session_dir: Path, displaced: dict) -> bool:
         """Save definitions the first mirror would displace; False aborts it.
@@ -2097,8 +2088,7 @@ class SessionManager:
             if self._is_valid_stash(stash):
                 return True
             self._logger.warning(
-                f"{stash.name} exists but is not a valid stash; leaving "
-                "the profile's MCP servers in place."
+                "%s exists but is not a valid stash; leaving the profile's MCP servers in place.", stash.name
             )
             return False
         try:
@@ -2107,8 +2097,7 @@ class SessionManager:
             )
         except OSError as e:
             self._logger.warning(
-                f"Could not stash the profile's MCP servers ({exception_summary(e)}); "
-                "leaving them in place."
+                "Could not stash the profile's MCP servers (%s); leaving them in place.", exception_summary(e)
             )
             return False
         print(
@@ -2179,7 +2168,7 @@ class SessionManager:
                 # ~/.claude, say). No lock means no safe merge, and a history
                 # problem must not cost the launch.
                 self._logger.warning(
-                    f"Could not lock {src.parent} to merge {dest.name}: {exception_summary(e)}"
+                    'Could not lock %s to merge %s: %s', src.parent, dest.name, exception_summary(e)
                 )
                 print(
                     dimmed(
@@ -2206,7 +2195,7 @@ class SessionManager:
             else:
                 _mkdir_private(src)
         except OSError as e:
-            self._logger.warning(f"Could not create {src}: {exception_summary(e)}")
+            self._logger.warning('Could not create %s: %s', src, exception_summary(e))
             return False
         return True
 
@@ -2265,7 +2254,7 @@ class SessionManager:
                 raise OSError(f"{staged} exists and is not a link")
             self._make_link(link_target, staged)
         except OSError as e:
-            self._logger.warning(f"Could not link {dest.name} into the session: {exception_summary(e)}")
+            self._logger.warning('Could not link %s into the session: %s', dest.name, exception_summary(e))
             print(
                 dimmed(
                     f"Not sharing {dest.name}: it could not be linked here "
@@ -2281,7 +2270,7 @@ class SessionManager:
             # stray byte in ~/.claude/history.jsonl would strand every
             # account that has not migrated yet.
             self._discard_staged_link(staged)
-            self._logger.warning(f"Could not merge {dest.name} into {src}: {exception_summary(e)}")
+            self._logger.warning('Could not merge %s into %s: %s', dest.name, src, exception_summary(e))
             print(
                 dimmed(
                     f"Not sharing {dest.name}: merging the profile's "
@@ -2304,8 +2293,7 @@ class SessionManager:
             except OSError as e:
                 self._discard_staged_link(staged)
                 self._logger.warning(
-                    f"Failed to share {dest.name} into session: {exception_summary(rename_error)}; "
-                    f"then {exception_summary(e)}"
+                    'Failed to share %s into session: %s; then %s', dest.name, exception_summary(rename_error), exception_summary(e)
                 )
                 print(
                     dimmed(
@@ -2329,7 +2317,7 @@ class SessionManager:
         try:
             remove_link(staged)
         except OSError as e:
-            self._logger.warning(f"Could not remove {staged}: {exception_summary(e)}")
+            self._logger.warning('Could not remove %s: %s', staged, exception_summary(e))
 
     def _report_deferral(
         self, session_dir: Path, dest: Path, lock_busy: bool = False
@@ -2361,12 +2349,12 @@ class SessionManager:
                 else "a session record could not be read"
             )
         self._logger.warning(
-            f"History migration of {dest.name} deferred for {account}: {why}"
+            'History migration of %s deferred for %s: %s', dest.name, account, why
         )
         if self._deferral_reported:
             return
         self._deferral_reported = True
-        warning(f"share-history: {account} keeps its own {dest.name} for now.")
+        warning('share-history: {} keeps its own {} for now.', account, dest.name)
         retry = self._sharing_relaunch_command(slot)
         if lock_busy:
             # Nothing to close; the only useful action is to retry once the
@@ -2472,7 +2460,7 @@ class SessionManager:
             )
         )
         self._logger.warning(
-            f"History merge kept {quarantined} conflicting {noun} in {run_dir}"
+            'History merge kept %s conflicting %s in %s', quarantined, noun, run_dir
         )
 
     def _shared_side_sessions(self, shared_root: Path) -> tuple[set[str], bool]:
@@ -2558,7 +2546,7 @@ class SessionManager:
                     break
                 counter += 1
         shutil.move(str(path), str(dest))
-        self._logger.info(f"Quarantined colliding history file to {dest}")
+        self._logger.info('Quarantined colliding history file to %s', dest)
         return dest
 
     def _merge_history_into_source(

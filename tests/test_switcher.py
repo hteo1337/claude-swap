@@ -7787,7 +7787,7 @@ class TestUsageAwareSwitch:
             )
         assert payload["switched"] is False
         assert payload["reason"] == "already-best"
-        assert any("Fabel" in w for w in payload["warnings"])
+        assert any("configured model(s) match no account" in w for w in payload["warnings"])
 
         # Everything exhausted → candidates-exhausted no-op.
         usage = {"1": self._model_usage(100, 10), "2": self._model_usage(100, 10)}
@@ -7797,7 +7797,7 @@ class TestUsageAwareSwitch:
                 models=("Fabel",), model_source="cli",
             )
         assert payload["reason"] == "candidates-exhausted"
-        assert any("Fabel" in w for w in payload["warnings"])
+        assert any("configured model(s) match no account" in w for w in payload["warnings"])
 
     def test_manual_strategies_warn_on_inert_model_name(
         self, temp_home: Path, capsys
@@ -7813,7 +7813,7 @@ class TestUsageAwareSwitch:
              patch.object(s, "list_accounts"):
             s.switch(strategy="next-available", models=("Fabel",),
                      model_source="cli")
-        assert "Fabel" in capsys.readouterr().out
+        assert "configured model(s) match no account" in capsys.readouterr().out
         # ...but a matching name stays quiet.
         with patch.object(s, "_usage_by_account", return_value=usage), \
              patch.object(s, "list_accounts"):

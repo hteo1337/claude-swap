@@ -82,7 +82,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from claude_swap.diagnostics import authored_message, diagnostic_ids, exception_summary
+from claude_swap.diagnostics import authored_message, diagnostic_paths, exception_summary
 from claude_swap import spawn
 from claude_swap.exceptions import DesktopError, LockError
 from claude_swap.locking import FileLock
@@ -726,7 +726,7 @@ def ensure_none_open(backup_dir: Path) -> None:
             authored_message(
                 "Claude Desktop window(s) opened with `cswap desktop` are "
                 "running: {}. Quit them first, then run this again.{}",
-                diagnostic_ids(sorted(open_now)), _quit_hint(),
+                diagnostic_paths(Path(name) for name in sorted(open_now)), _quit_hint(),
             )
         )
 

@@ -1344,7 +1344,8 @@ class TestFetchUsageForAccount:
         assert "failed to persist" in msg
         assert "cswap --add-account" in msg
         assert "1" in msg
-        assert "test@example.com" in msg
+        assert "t***@e***" in msg
+        assert "test@example.com" not in msg
 
         # Also verify the user-visible printed warning, and that stdout stays clean
         captured = capsys.readouterr()

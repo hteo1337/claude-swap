@@ -61,7 +61,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from claude_swap.diagnostics import exception_summary
+from claude_swap.diagnostics import authored_message, exception_summary
 from claude_swap.printer import warning
 
 BUNDLE_ID = "com.claude-swap.menubar"
@@ -266,7 +266,7 @@ def interpreter_error(python: Path) -> str | None:
     except (OSError, subprocess.SubprocessError) as exc:
         return exception_summary(exc)
     if proc.returncode != 0:
-        return f"exit status {proc.returncode}"
+        return authored_message("exit status {}", proc.returncode)
     return None
 
 
@@ -300,31 +300,28 @@ def maybe_reexec(backup_dir: Path, argv: list[str] | None = None) -> str | None:
         return reason
     if bundle_dir(backup_dir) != APPLICATIONS_DIR:
         warning(
-            f"{APPLICATIONS_DIR} is not writable, so the menu bar bundle lives "
-            f"in {backup_dir}; menu bar managers will hide its icon along with "
-            "anything else they hide.",
+            '{} is not writable, so the menu bar bundle lives in {}; menu bar managers will hide its icon along with anything else they hide.', APPLICATIONS_DIR, backup_dir,
             file=sys.stderr,
         )
     try:
         python = build(backup_dir)
     except OSError as exc:
-        return _stay_put(f"could not build {bundle_path(backup_dir)}: {exception_summary(exc)}")
+        return _stay_put(authored_message("could not build {}: {}", bundle_path(backup_dir), exception_summary(exc)))
     error = interpreter_error(python)
     if error:
-        return _stay_put(f"the bundled interpreter cannot start: {error}")
+        return _stay_put(authored_message("the bundled interpreter cannot start: {}", error))
     args = sys.argv[1:] if argv is None else argv
     try:
         os.execv(str(python), [str(python), "-P", "-m", "claude_swap", *args])
     except OSError as exc:
-        return _stay_put(f"could not exec {python}: {exception_summary(exc)}")
+        return _stay_put(authored_message("could not exec {}: {}", python, exception_summary(exc)))
     return None  # pragma: no cover - execv does not return
 
 
 def _stay_put(reason: str) -> str:
     """Warn that the plain interpreter keeps running, and hand back the reason."""
     warning(
-        f"Menu bar managers will not see this icon ({reason}); "
-        "the menu bar itself works as before.",
+        'Menu bar managers will not see this icon ({}); the menu bar itself works as before.', reason,
         file=sys.stderr,
     )
     return reason

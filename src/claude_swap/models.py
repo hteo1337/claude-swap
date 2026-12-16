@@ -318,9 +318,9 @@ class SwitchTransaction:
                         data["activeAccountNumber"] = int(self.original_account_num)
                         data["lastUpdated"] = get_timestamp()
                         switcher._write_json(switcher.sequence_file, data)
-                switcher._logger.info(f"Rolled back step: {step}")
+                switcher._logger.info('Rolled back step: %s', step)
             except Exception as e:
-                switcher._logger.error(f"Failed to rollback step {step}: {exception_summary(e)}")
+                switcher._logger.error('Failed to rollback step %s: %s', step, exception_summary(e))
                 success = False
         return success
 

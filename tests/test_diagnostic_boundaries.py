@@ -5,7 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from claude_swap.diagnostics import authored_message, diagnostic_id, public_error_message
+from claude_swap.diagnostics import (
+    TEMPLATE_SINKS, authored_message, diagnostic_id, public_error_message,
+)
 from claude_swap.exceptions import SwitchError
 
 
@@ -56,6 +58,15 @@ def _diagnostic_issues(tree, name):
             expressions = [node.exc]
         elif isinstance(node, ast.Call):
             called = _name(node.func)
+            logger_error = (
+                called == "error" and isinstance(node.func, ast.Attribute)
+                and _name(node.func.value) in {"logger", "_logger"}
+            )
+            if called in TEMPLATE_SINKS or logger_error:
+                index = 1 if called == "log" else 0
+                arg = node.args[index] if len(node.args) > index else None
+                if not (isinstance(arg, ast.Constant) and type(arg.value) is str):
+                    yield node.lineno, "diagnostic template is not a source literal"
             if called == "authored_message":
                 if not node.args or not (
                     isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)
@@ -122,3 +133,24 @@ def test_renderer_requires_an_authored_template_and_valid_fields():
     assert public_error_message(UnlistedSwitchError(
         authored_message("This message stays private"),
     )) == "UnlistedSwitchError"
+
+
+@pytest.mark.parametrize("call", [
+    "logger.warning(' '.join(parts))",
+    "warning(variable)",
+    "logger.error(detail)",
+    "logger.log(level, text)",
+])
+def test_ast_check_requires_literal_log_and_warning_templates(call):
+    issues = _diagnostic_issues(ast.parse(call), "example.py")
+    assert any("template is not a source literal" in reason for _, reason in issues)
+
+
+@pytest.mark.parametrize(("value", "email", "expected"), [
+    ("2", False, "2"),
+    ("8d6ad0c5-5238-4768-8fee-ed54422a591a", False, "8d6ad0c5-5238-4768-8fee-ed54422a591a"),
+    ("sk-ant-oat01-synthetic-id", False, "<invalid id>"),
+    ("synthetic-user@example.com", True, "s***@e***"),
+])
+def test_diagnostic_ids_only_show_known_shapes(value, email, expected):
+    assert diagnostic_id(value, email=email) == expected

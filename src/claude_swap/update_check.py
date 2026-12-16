@@ -12,7 +12,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from claude_swap.diagnostics import exception_summary
+from claude_swap.diagnostics import authored_message, diagnostic_build, diagnostic_choice, exception_summary
 from claude_swap.cache import CACHE_DIR, MISSING, read_cache, write_cache
 
 CACHE_PATH = CACHE_DIR / "update_check.json"
@@ -124,20 +124,35 @@ def _uv_cooldown(receipt: dict[str, Any]) -> _Cooldown | None:
     """
     env_value = os.environ.get("UV_EXCLUDE_NEWER", "").strip()
     if env_value:
-        return _Cooldown(env_value, f"UV_EXCLUDE_NEWER={env_value}", from_env=True)
+        return _Cooldown(env_value, authored_message("UV_EXCLUDE_NEWER={}", diagnostic_cooldown(env_value)), from_env=True)
     options = receipt.get("options", {})
     if not isinstance(options, dict):
         return None
     for key in ("exclude-newer-span", "exclude-newer"):
         value = options.get(key)
         if isinstance(value, str):
-            return _Cooldown(value, f'uv-receipt.toml: {key} = "{value}"', from_env=False)
+            label = diagnostic_choice(key, "exclude-newer-span", "exclude-newer")
+            return _Cooldown(
+                value, authored_message('uv-receipt.toml: {} = "{}"', label, diagnostic_cooldown(value)),
+                from_env=False,
+            )
     return None
 
 
 # A receipt value is pasted into a shell line unquoted, so only an ISO
 # duration ("P14D") or an RFC 3339 timestamp may pass.
-_CUTOFF_RE = re.compile(r"^[A-Za-z0-9.:+-]+$")
+_CUTOFF_RE = re.compile(
+    r"P(?:[0-9]+[YMWD])*(?:T(?:[0-9]+(?:\.[0-9]+)?[HMS])+)?"
+    r"|[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|[+-][0-9]{2}:[0-9]{2}))?"
+)
+_RELATIVE_CUTOFF_RE = re.compile(r"[0-9]{1,6} (?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)")
+
+
+def diagnostic_cooldown(value: str) -> str:
+    if len(value) <= 64 and (_CUTOFF_RE.fullmatch(value) or _RELATIVE_CUTOFF_RE.fullmatch(value)):
+        # Round-trip through the closed, validated cutoff grammar.
+        return diagnostic_choice(value, value)
+    return authored_message("<invalid cooldown>")
 
 
 def _uv_latest_version(current_version: str, cooldown: _Cooldown | None) -> str | None:
@@ -250,21 +265,23 @@ def held_back_release_notice(current_version: str) -> str | None:
             return None
     except (FileNotFoundError, ValueError):
         return None
-    take_now = 'uv tool upgrade claude-swap --exclude-newer "0 days"'
-    lines = [
-        f"claude-swap {latest} is on PyPI, but this install has a release cooldown",
-        f"  ({cooldown.source}) that hides it from uv tool upgrade.",
-    ]
+    take_now = authored_message('uv tool upgrade claude-swap --exclude-newer "0 days"')
+    intro = authored_message(
+        "claude-swap {} is on PyPI, but this install has a release cooldown\n"
+        "  ({}) that hides it from uv tool upgrade.",
+        diagnostic_build(latest), cooldown.source,
+    )
     if cooldown.from_env:
-        lines.append(f"  To take it now (the flag overrides UV_EXCLUDE_NEWER): {take_now}")
-    else:
-        lines.append(f"  To take it now:          {take_now}")
-        if _CUTOFF_RE.match(cooldown.value):
-            lines.append(
-                "  To restore the cooldown: "
-                f"uv tool upgrade claude-swap --exclude-newer {cooldown.value}"
-            )
-    return "\n".join(lines)
+        return authored_message(
+            "{}\n  To take it now (the flag overrides UV_EXCLUDE_NEWER): {}", intro, take_now,
+        )
+    notice = authored_message("{}\n  To take it now:          {}", intro, take_now)
+    if len(cooldown.value) <= 64 and _CUTOFF_RE.fullmatch(cooldown.value):
+        return authored_message(
+            "{}\n  To restore the cooldown: uv tool upgrade claude-swap --exclude-newer {}",
+            notice, diagnostic_cooldown(cooldown.value),
+        )
+    return notice
 
 
 def check_for_update(current_version: str) -> None:
@@ -424,7 +441,7 @@ def _restart_menubar_if_rebuilt(before: dict) -> None:
         launch_agent.kickstart(restart=True)
     except (ClaudeSwitchError, OSError) as exc:
         # The upgrade itself succeeded; only the restart did not.
-        warning(f"Menu bar not restarted onto the new build: {exception_summary(exc)}")
+        warning('Menu bar not restarted onto the new build: {}', exception_summary(exc))
         return
     print(f"Menu bar restarted onto {describe_identity(after)} (was pid {pid}).")
 
@@ -484,7 +501,7 @@ def _upstream_run_self_upgrade(current_version: str | None = None) -> int:
         if method == "uv":
             notice = held_back_release_notice(current_version)
             if notice:
-                warning(notice)
+                warning('{}', notice)
         return 1
 
     try:
@@ -517,5 +534,5 @@ def _upstream_run_self_upgrade(current_version: str | None = None) -> int:
     if method == "uv":
         notice = held_back_release_notice(current_version)
         if notice:
-            warning(notice)
+            warning('{}', notice)
     return result.returncode

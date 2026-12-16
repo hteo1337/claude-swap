@@ -318,18 +318,18 @@ def test_format_usage_log_full():
         "seven_day": {"pct": 55.0, "clock": "Jun 29 21:59"},
     }
     assert menubar.format_usage_log("a@x.com", usage) == (
-        "usage a@x.com: 5h 35% (resets 06:59) · 7d 55% (resets Jun 29 21:59)"
+        "usage a***@x***: 5h 35% (resets 06:59) · 7d 55% (resets Jun 29 21:59)"
     )
 
 
 def test_format_usage_log_without_clock():
     usage = {"five_hour": {"pct": 0.0}, "seven_day": {"pct": 12.0}}
-    assert menubar.format_usage_log("a@x.com", usage) == "usage a@x.com: 5h 0% · 7d 12%"
+    assert menubar.format_usage_log("a@x.com", usage) == "usage a***@x***: 5h 0% · 7d 12%"
 
 
 def test_format_usage_log_partial_window():
     usage = {"seven_day": {"pct": 12.0, "clock": "Jul 3"}}
-    assert menubar.format_usage_log("a@x.com", usage) == "usage a@x.com: 7d 12% (resets Jul 3)"
+    assert menubar.format_usage_log("a@x.com", usage) == "usage a***@x***: 7d 12% (resets Jul 3)"
 
 
 def test_format_usage_log_none_when_no_numeric_window():
@@ -1041,3 +1041,9 @@ def test_format_title_attention_prefix():
     assert menubar.format_title(None, None, settings, attention=True) == "⚠ ⇄"
     assert menubar.format_title("loc@papaya.asia", _USAGE, settings, attention=True).startswith("⚠ ⇄ ")
     assert not menubar.format_title("loc@papaya.asia", _USAGE, settings).startswith("⚠")
+
+
+def test_usage_log_does_not_render_unrecognized_reset_clock():
+    marker = "sk-ant-oat01-synthetic-clock-marker"
+    usage = {"seven_day": {"pct": 12.0, "clock": marker}}
+    assert menubar.format_usage_log("a@x.com", usage) == "usage a***@x***: 7d 12%"

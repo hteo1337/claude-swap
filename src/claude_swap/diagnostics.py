@@ -1,7 +1,9 @@
 """Render bounded diagnostics without forwarding arbitrary exception text."""
 
+import ast
+import linecache
 import re
-from functools import wraps
+from functools import lru_cache, wraps
 from collections.abc import Iterable
 from pathlib import PurePath
 from typing import LiteralString
@@ -33,16 +35,22 @@ _PUBLIC_ERROR_TYPES = frozenset({
     exceptions.DesktopError,
     exceptions.WorkerDiagnosticError,
 })
-_PUBLIC_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", re.ASCII)
+_UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.ASCII)
+_SLOT = re.compile(r"[1-9][0-9]{0,8}", re.ASCII)
 _EMAIL_ID = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+", re.ASCII)
 
 
-def diagnostic_id(value: object, *, email: bool = False) -> _DiagnosticText | None:
-    """Validate a field already identified by its caller as a public ID."""
-    pattern = _EMAIL_ID if email else _PUBLIC_ID
-    if isinstance(value, str) and len(value) <= 128 and pattern.fullmatch(value):
-        return _DiagnosticText(value)
-    return None
+def diagnostic_id(value: object, *, email: bool = False) -> _DiagnosticText:
+    """Render a canonical UUID, slot number or masked email address."""
+    if type(value) is int and 0 < value <= 999_999_999 and not email:
+        return _DiagnosticText(str(value))
+    if type(value) is str and len(value) <= 128:
+        if email and _EMAIL_ID.fullmatch(value):
+            local, domain = value.split("@")
+            return _DiagnosticText(f"{local[0]}***@{domain[0]}***")
+        if not email and (_UUID.fullmatch(value) or _SLOT.fullmatch(value)):
+            return _DiagnosticText(value)
+    return _DiagnosticText("<invalid id>")
 
 
 def diagnostic_choice(value: object, *choices: LiteralString) -> _DiagnosticText | None:
@@ -56,8 +64,8 @@ def diagnostic_choice(value: object, *choices: LiteralString) -> _DiagnosticText
 def diagnostic_ids(values: Iterable[object]) -> _DiagnosticText | None:
     parts = []
     for value in values:
-        item = diagnostic_id(str(value) if type(value) is int else value)
-        if item is None or len(parts) == 64:
+        item = diagnostic_id(value)
+        if len(parts) == 64:
             return None
         parts.append(item)
     return _DiagnosticText(", ".join(parts))
@@ -114,22 +122,110 @@ def public_error_message(error: BaseException | str | None) -> str:
     return exception_summary(error)
 
 
+# Names shared by logging and the package's warning printer.
+TEMPLATE_SINKS = frozenset({
+    "critical", "debug", "exception", "info", "log", "print_warning", "warn", "warning",
+})
+
+
+def diagnostic_argument(value: object) -> object:
+    """Keep authored fields, numbers and checked paths in diagnostic templates."""
+    if isinstance(value, BaseException):
+        return public_error_message(value)
+    if type(value) in (bool, int, float, _DiagnosticText) or value is None:
+        return value
+    if isinstance(value, PurePath):
+        return authored_message("{}", value)
+    return _DiagnosticText("<redacted>")
+
+
+@lru_cache(maxsize=256)
+def _literal_templates(filename: str) -> dict[tuple[int, str], frozenset[str]]:
+    """Read the literal templates attached to call sites in the source file."""
+    try:
+        tree = ast.parse("".join(linecache.getlines(filename)))
+    except (OSError, UnicodeError, SyntaxError):
+        return {}
+    templates: dict[tuple[int, str], set[str]] = {}
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call):
+            continue
+        name = call.func.attr if isinstance(call.func, ast.Attribute) else (
+            call.func.id if isinstance(call.func, ast.Name) else ""
+        )
+        if name not in TEMPLATE_SINKS and name != "error":
+            continue
+        index = 1 if name == "log" else 0
+        if len(call.args) <= index:
+            continue
+        template = call.args[index]
+        if isinstance(template, ast.Constant) and type(template.value) is str:
+            templates.setdefault((call.lineno, name), set()).add(template.value)
+    return {key: frozenset(values) for key, values in templates.items()}
+
+
+def literal_diagnostic_template(filename: str, line: int, names: tuple[str, ...], value: object) -> str | None:
+    """Confirm a template against its source call site, failing closed without source."""
+    if type(value) is not str:
+        return None
+    templates = _literal_templates(filename)
+    if any(value in templates.get((line, name), ()) for name in names):
+        return value
+    return None
+
+
 _USAGE_ERROR_NAMES = frozenset({
     "bad-response", "consume-busy", "invalid_client", "invalid_grant",
     "live-login", "login-unverified", "network", "no-access-token",
     "no_refresh_token", "oauth_not_allowed_for_organization", "refresh-failed",
-    "setup-token", "stash-unreadable", "store-unmirrored", "timeout",
+    "setup-token", "stash-unreadable", "store-unmirrored", "timeout", "empty reply",
     "tls-cert", "transient",
 })
 
 
-def diagnostic_status(value: object) -> str:
+def diagnostic_status(value: object) -> _DiagnosticText:
     """Render a persisted usage failure as a known kind or validated HTTP code."""
     if isinstance(value, str) and (
         value in _USAGE_ERROR_NAMES or re.fullmatch(r"http-[1-5][0-9]{2}", value)
     ):
-        return value
-    return "unknown error"
+        return _DiagnosticText(value)
+    return _DiagnosticText("unknown error")
+
+
+def diagnostic_labels(values: Iterable[str], allowed: Iterable[str]) -> _DiagnosticText:
+    """Combine a bounded group of already registered labels."""
+    choices = tuple(allowed)
+    labels = (diagnostic_choice(value, *choices) or "<redacted>" for value in values)
+    return _DiagnosticText(", ".join(labels))
+
+
+def diagnostic_json_type(value: object) -> _DiagnosticText:
+    """Describe the type of JSON data without displaying the value."""
+    label = type(value).__name__
+    kind = diagnostic_choice(label, "NoneType", "bool", "dict", "float", "int", "list", "str")
+    return kind or _DiagnosticText("unknown type")
+
+
+def diagnostic_paths(paths: Iterable[PurePath]) -> _DiagnosticText:
+    """Combine checked filesystem paths for a diagnostic."""
+    return _DiagnosticText(", ".join(authored_message("{}", path) for path in paths))
+
+
+def diagnostic_fingerprint(value: str | None) -> _DiagnosticText:
+    """Render the short digest used to correlate credential generations."""
+    if value and re.fullmatch(r"sha256:[0-9a-f]{12,64}", value):
+        return _DiagnosticText(value[:19])
+    return _DiagnosticText("unavailable")
+
+
+def diagnostic_build(value: object) -> _DiagnosticText:
+    """Render a release version and an optional hexadecimal revision."""
+    if type(value) is str and re.fullmatch(
+        r"[0-9]{1,6}(?:\.[0-9]{1,6}){1,4}(?:(?:a|b|rc)[0-9]{1,6})?"
+        r"(?: \([0-9a-f]{7,40}\))?", value,
+    ):
+        return _DiagnosticText(value)
+    return _DiagnosticText("unknown build")
 
 
 def diagnostic_worker(fn):

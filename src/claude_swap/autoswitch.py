@@ -483,10 +483,10 @@ class ConfigWarningEvent(AutoSwitchEvent):
     message: str
 
     def _fields(self) -> dict:
-        return {"message": self.message}
+        return {"message": public_error_message(self.message)}
 
     def human(self) -> str:
-        return f"warning: {self.message}"
+        return f"warning: {public_error_message(self.message)}"
 
 
 # ---------------------------------------------------------------------------
@@ -2914,17 +2914,12 @@ class AutoSwitchEngine:
             if isinstance(s, dict) and isinstance(s.get("name"), str)
         }
         self._model_check_done = True
-        missing = [name for low, name in wanted.items() if low not in seen]
+        missing = sum(name not in seen for name in wanted)
         if missing:
-            self._emit(
-                ConfigWarningEvent(
-                    message=(
-                        f"autoswitch.model: {', '.join(missing)} matches no "
-                        "account's usage windows — only the 5h/7d limits are "
-                        "being watched for it (typo?)"
-                    )
-                )
-            )
+            self._emit(ConfigWarningEvent(authored_message(
+                "autoswitch.model: {} configured model(s) match no account's usage windows; "
+                "only the 5h/7d limits are watched for those models.", missing,
+            )))
 
     def _earliest_recovery(
         self, usage: dict[str, dict | str | None]
