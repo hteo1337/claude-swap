@@ -466,7 +466,7 @@ class CredentialStore:
         mode so one invocation can't split-brain between backends. A
         ``KeychainError`` / ``TimeoutExpired`` / ``OSError`` (binary missing) marks
         it unusable and re-raises so the caller can fall back. Only those three are
-        caught — a programming error propagates.
+        caught. A payload rejected before spawning says nothing about usability.
 
         Do NOT route ``item_exists`` through here: it returns ``False`` for both
         "absent" and "failed", so a timeout would be misread as a usable Keychain.
@@ -1013,6 +1013,7 @@ class CredentialStore:
             CredentialWriteError: If persisting the key fails.
         """
         wrote_to_keychain = False
+        oversized = False
         if self._use_keychain():
             try:
                 self._kc_call(
@@ -1021,6 +1022,8 @@ class CredentialStore:
                     macos_keychain.keychain_account_name(),
                     api_key,
                 )
+            except macos_keychain.KeychainPayloadTooLarge:
+                oversized = True
             except macos_keychain.KEYCHAIN_ERRORS as e:
                 # _kc_call flipped routing to file mode; fall back to config below.
                 self._host._logger.warning(
@@ -1058,7 +1061,21 @@ class CredentialStore:
 
         # Mutual exclusion: drop the OAuth credential so it can't shadow the key.
         self._clear_oauth_credential()
-        if self._host.platform == Platform.MACOS and not wrote_to_keychain:
+        managed_residual_cleared = False
+        if oversized:
+            try:
+                self._kc_call(
+                    macos_keychain.delete_password,
+                    CLAUDE_CODE_MANAGED_KEYCHAIN_SERVICE,
+                    macos_keychain.keychain_account_name(),
+                )
+            except macos_keychain.KEYCHAIN_ERRORS:
+                pass  # The stale managed item may still shadow the config.
+            else:
+                managed_residual_cleared = True
+        if self._host.platform == Platform.MACOS and not (
+            wrote_to_keychain or managed_residual_cleared
+        ):
             # Same stale-Keychain resurrection guard as the OAuth path: the key
             # fell back to plaintext ``primaryApiKey`` while a stale "Claude Code"
             # Keychain item may remain, and managed-key reads check the Keychain
@@ -1066,9 +1083,7 @@ class CredentialStore:
             # read that residual over the fresh fallback value.
             #
             # ``residual_cleared=False``: the item that would shadow here is the
-            # MANAGED one, and nothing deleted it — ``_clear_oauth_credential``
-            # above removes the OAuth item, a different service. Unverified, so
-            # the conservative verdict is the true one.
+            # MANAGED one, and its absence was not verified.
             with self._pin_lock:
                 self._pin_file_mode(residual_cleared=False)
         self._last_active_credentials_backend = (
@@ -1186,6 +1201,8 @@ class CredentialStore:
                     macos_keychain.keychain_account_name(),
                     credentials,
                 )
+            except macos_keychain.KeychainPayloadTooLarge:
+                deliberate_file_route = True
             except macos_keychain.KEYCHAIN_ERRORS as e:
                 # _kc_call flipped routing to file mode; fall through to the file.
                 # (A programming error is NOT caught here — it propagates.)
@@ -1256,35 +1273,17 @@ class CredentialStore:
         ~2,500 bytes, #45). macOS uses the Keychain while it's usable and falls back
         to ``.enc`` files when it isn't (headless/SSH/locked); UNKNOWN platforms have
         no Keychain, so they use files too. Backup *reads* are ``.enc``-wins
-        regardless (see ``_read_account_credentials``). On macOS a single value
-        can still go to its file while the Keychain is in use, see
-        ``_backup_fits_keychain``.
+        regardless (see ``_read_account_credentials``).
         """
         return not self._use_keychain()
-
-    def _backup_fits_keychain(self, username: str, credentials: str) -> bool:
-        """Whether this backup value is written to the Keychain item ``username``.
-
-        True when the Keychain is in use and the value can reach it through
-        ``security -i`` stdin. A longer one, about 2 KB and up, could only be
-        handed to ``security`` in argv, where other users of the machine can
-        read it while the command runs (``macos_keychain.fits_stdin``). Such a
-        backup goes to its ``.enc`` file instead, the store Linux and Windows
-        use for every backup. The active credential has no such choice: Claude
-        Code reads it from the Keychain.
-        """
-        return self._use_keychain() and macos_keychain.fits_stdin(
-            SECURITY_SERVICE, username, credentials
-        )
 
     # -- backup credential backends ---------------------------------------
     #
     # Two backends for per-account backups: base64 ``.enc`` files under
     # ``credentials_dir`` and the macOS Keychain (``SECURITY_SERVICE``). On macOS
-    # reads are ``.enc``-wins: an ``.enc`` (written while the Keychain was
-    # unusable, or for a value too long for it, see ``_backup_fits_keychain``)
-    # is authoritative over a possibly-stale Keychain copy, so a Keychain that
-    # recovers can't shadow a newer file. A successful Keychain write
+    # reads are ``.enc``-wins: a fallback ``.enc`` (written while the Keychain was
+    # unusable) is authoritative over a possibly-stale Keychain copy, so a Keychain
+    # that recovers can't shadow a newer file. A successful Keychain write
     # therefore reconciles the ``.enc`` away (correctness-critical, not best-effort).
 
     def _backup_enc_path(self, account_num: str, email: str) -> Path:
@@ -1450,26 +1449,23 @@ class CredentialStore:
         atomic_write_text(target, encoded)
 
     def _reconcile_enc_after_keychain_write(
-        self, account_num: str, email: str, credentials: str
+        self, enc_file: Path, credentials: str
     ) -> None:
-        """Stop a leftover ``.enc`` from shadowing a just-written Keychain backup.
+        """Stop a fallback file from shadowing a just-written Keychain backup.
 
         ``.enc``-wins reads make this correctness-critical: delete the ``.enc``; if
         the delete fails, atomically rewrite it with the same fresh creds; if that
         also fails, raise so the inconsistency surfaces rather than serving stale.
         """
-        enc_file = self._backup_enc_path(account_num, email)
-        if not enc_file.exists():
-            return
         try:
-            enc_file.unlink()
+            enc_file.unlink(missing_ok=True)
             return
         except Exception as e:
             self._host._logger.warning(
-                f"Could not delete .enc after Keychain backup write ({e}); "
+                f"Could not delete fallback file after Keychain backup write ({e}); "
                 "rewriting it with the fresh credentials to keep both consistent"
             )
-        self._write_backup_enc(account_num, email, credentials)
+        self._atomic_b64_write(enc_file, credentials)
 
     def _read_account_credentials(
         self,
@@ -1640,10 +1636,9 @@ class CredentialStore:
         """Write account credentials to backup (pure I/O — no session invalidation).
 
         macOS writes the Keychain when usable, then reconciles the ``.enc`` away
-        (see ``_reconcile_enc_after_keychain_write``). When the Keychain is unusable,
-        or the value is too long for it (``_backup_fits_keychain``), it writes the
-        ``.enc`` atomically, then best-effort deletes any stale Keychain copy so
-        the Keychain can't shadow the fresh file later.
+        (see ``_reconcile_enc_after_keychain_write``). If the payload is too large
+        or the Keychain is unusable, it writes the ``.enc`` atomically and
+        best-effort drops any stale Keychain copy.
         Linux/WSL/Windows write the ``.enc`` only.
 
         Raises on a file-write failure **before** returning, so the switcher wrapper
@@ -1655,11 +1650,11 @@ class CredentialStore:
         a /login.
         """
         self._retain_previous_backup(account_num, email, credentials)
-        if self._backup_fits_keychain(
-            self._backup_username(account_num, email), credentials
-        ):
+        if self._use_keychain():
             try:
                 self._kc_write_backup(account_num, email, credentials)
+            except macos_keychain.KeychainPayloadTooLarge:
+                pass  # Route only this backup to its private file.
             except macos_keychain.KEYCHAIN_ERRORS as e:
                 # Keychain unusable; _kc_call flipped routing to file mode.
                 # (A programming error is NOT caught here — it propagates.)
@@ -1667,12 +1662,13 @@ class CredentialStore:
                     f"Keychain backup write failed, falling back to file: {e}"
                 )
             else:
-                self._reconcile_enc_after_keychain_write(account_num, email, credentials)
+                self._reconcile_enc_after_keychain_write(
+                    self._backup_enc_path(account_num, email), credentials
+                )
                 return
 
-        # File mode, or a value too long for the Keychain: write the .enc
-        # atomically, then (macOS) best-effort drop the stale Keychain copy so
-        # the Keychain can't shadow the fresh file later.
+        # File mode: write the .enc atomically, then (macOS) best-effort drop the
+        # stale Keychain copy so a recovered Keychain can't shadow the fresh file.
         try:
             self._write_backup_enc(account_num, email, credentials)
         except Exception as e:
@@ -1780,12 +1776,10 @@ class CredentialStore:
     # -- previous-generation retention -------------------------------------
     #
     # One retained generation per slot, routed by the same rule as the backup
-    # itself (``_backup_fits_keychain``): the Keychain when it is in use and
-    # the value fits, the ``.enc.prev`` file otherwise. Retention must not
-    # *weaken* the user's storage posture — a Mac whose credentials live in
-    # the Keychain must not grow a plaintext copy just for recovery, so a
-    # generation leaves the Keychain only when the backup it came from would
-    # too. Best-effort by design: the *primary* safety
+    # itself: Keychain when the Keychain is in use, ``.enc.prev`` file
+    # otherwise. Retention must not *weaken* the user's storage posture — a
+    # Mac whose credentials live in the Keychain must not grow a plaintext
+    # copy just for recovery. Best-effort by design: the *primary* safety
     # boundary is the switch-time provenance check + unclaimed stash (whose
     # failure aborts); ``.prev`` is defense in depth for writes that were
     # classified as safe but weren't.
@@ -1850,40 +1844,35 @@ class CredentialStore:
             return
         if not current or current == new_credentials:
             return
-        username = self._prev_backup_username(account_num, email)
         prev_file = self._prev_backup_path(account_num, email)
         try:
-            in_keychain = self._backup_fits_keychain(username, current)
-            if in_keychain:
-                self._kc_call(
-                    macos_keychain.set_password, SECURITY_SERVICE, username, current
-                )
-            else:
-                self._atomic_b64_write(prev_file, current)
+            if self._use_keychain():
+                try:
+                    self._kc_call(
+                        macos_keychain.set_password,
+                        SECURITY_SERVICE,
+                        self._prev_backup_username(account_num, email),
+                        current,
+                    )
+                except macos_keychain.KeychainPayloadTooLarge:
+                    pass
+                else:
+                    self._reconcile_enc_after_keychain_write(prev_file, current)
+                    return
+            self._atomic_b64_write(prev_file, current)
+            if self._use_keychain():
+                self._kc_delete_backup_prev(account_num, email)
         except Exception as e:
             self._host._logger.warning(
                 f"Failed to retain previous credential generation for "
                 f"account {account_num}: {e}"
             )
-            return
-        # The generation just retained is the only one: drop what the other
-        # backend still holds from an earlier write. The read is file-first, so
-        # a leftover ``.enc.prev`` would be served in place of this one.
-        try:
-            if in_keychain:
-                prev_file.unlink(missing_ok=True)
-            elif self._use_keychain():
-                self._kc_delete_backup_prev(account_num, email)
-        except Exception as e:
-            self._host._logger.warning(
-                f"Failed to drop the older .prev copy for account {account_num}: {e}"
-            )
 
     def _read_previous_backup(self, account_num: str, email: str) -> str:
         """Read the retained previous generation. ``""`` when absent/corrupt.
 
-        ``.enc.prev``-wins like the main backup read: a file written while the
-        Keychain was unusable beats a possibly-stale Keychain copy.
+        Like the current backup, the fallback file wins over a possibly stale
+        Keychain copy.
         """
         prev_file = self._prev_backup_path(account_num, email)
         if prev_file.exists():

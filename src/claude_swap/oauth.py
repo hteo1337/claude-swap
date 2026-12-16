@@ -363,9 +363,6 @@ def try_refresh_oauth_credentials(
     ``timeout_s`` bounds the network exchange. Callers that hold locks other
     processes contend for should pass a budget comfortably inside the
     contenders' acquire timeout (see ``_fetch_active_usage``).
-
-    A redirect from the token address is not followed (:func:`open_no_redirect`)
-    and comes back as ``transient``.
     """
     # ``no_refresh_token`` is a PERMANENT verdict (it strikes at
     # AUTH_DEAD_STRIKES=1), so it demands a structurally complete OAuth dict
@@ -583,10 +580,10 @@ def fetch_oauth_profile(access_token: str) -> dict | None:
                 "ownership; proceeding without identity (pre-fix behavior)."
             )
         else:
-            _logger.debug("OAuth profile fetch failed: %r", e)
+            _logger.debug("OAuth profile fetch failed: %s", type(e).__name__)
         return None
     except Exception as e:
-        _logger.debug("OAuth profile fetch failed: %r", e)
+        _logger.debug("OAuth profile fetch failed: %s", type(e).__name__)
         return None
     account = data.get("account") if isinstance(data, dict) else None
     if not isinstance(account, dict):
@@ -731,32 +728,25 @@ def request_usage_data(
                 pass
 
 
-def _log_safe(value) -> str:
-    """A server-controlled header value made safe for one log line: ASCII only
-    (a folded header can carry CR/LF and would forge a line), what an id or a
-    number needs, capped."""
-    keep = (c for c in str(value or "") if c.isascii() and (c.isalnum() or c in " ._:-"))
-    return "".join(keep)[:64].strip()
-
-
 def _log_usage_request(
     access_token: str, outcome: str, headers, slot: str | None
 ) -> None:
     """One INFO line per usage request, success or not, so a block can be
     traced to the token, slot and process that spent the budget. The token
     appears only as a 12-hex sha256 prefix of the access token; no email, so
-    the line is paste-safe. No body is read: a 429 adds its Retry-After only."""
+    the line is paste-safe. Logs only numeric Retry-After and known quota statuses."""
     headers = headers or {}
     tag = hashlib.sha256(access_token.encode()).hexdigest()[:12]
     argv0 = os.path.basename(sys.argv[0]) if sys.argv else ""
     at = f" slot {slot}" if slot is not None else ""
     parts = [f"Usage request: {outcome} token {tag}{at} pid {os.getpid()} ({argv0 or '?'})"]
-    for name in ("request-id", "x-request-id", "cf-ray"):
-        if value := _log_safe(headers.get(name)):
-            parts.append(f"{name} {value}")
     if outcome == "http-429":
-        if value := _log_safe(headers.get("Retry-After")):
-            parts.append(f"retry-after {value}")
+        retry = headers.get("Retry-After", "").strip()
+        if 0 < len(retry) <= 16 and retry.isascii() and retry.isdecimal():
+            parts.append(f"retry-after {retry}")
+    status = headers.get("anthropic-ratelimit-unified-status")
+    if status in ("allowed", "allowed_warning", "rejected"):
+        parts.append(f"anthropic-ratelimit-unified-status {status}")
     _logger.info(" ".join(parts))
 
 
@@ -1044,7 +1034,7 @@ def _probe_scoped_limit(
         _kind, retry_after = _classify_usage_error(e)
         return _scoped_limit_from_headers(e.headers, prefix, retry_after, now)
     except Exception as e:
-        _logger.debug("Scoped usage probe (%s) failed: %r", model, e)
+        _logger.debug("Scoped usage probe (%s) failed: %s", model, type(e).__name__)
         return None
 
 
@@ -1144,13 +1134,11 @@ def _usage_from_probe(
         kind, retry_after = _classify_usage_error(e)
         cause = kind if retry_after is None else f"{kind}, retry-after {retry_after:.0f}s"
         _logger.warning("Usage header probe failed %s: %s", context, cause)
-        _logger.debug("Usage header probe failure detail %s: %r", context, e)
         return UsageOutcome(None, error=kind, retry_after_s=retry_after)
     try:
         usage = build_usage_result(data) or {}
     except Exception as e:
         kind, _ = _classify_usage_error(e)
-        _logger.debug("Usage header probe failure detail %s: %r", context, e)
         if not (isinstance(e, _InvalidUsageResponse) and "rejected" in data):
             _logger.warning("Usage header probe failed %s: %s", context, kind)
             return UsageOutcome(None, error=kind)
@@ -1282,12 +1270,12 @@ def _classify_usage_error(e: Exception) -> tuple[str, float | None]:
 
 
 def _log_usage_failure(
-    context: str, e: Exception, kind: str, retry_after_s: float | None = None
+    context: str, kind: str, retry_after_s: float | None = None
 ) -> None:
     """One WARNING line with the cause so it lands in the default log file
-    (issue #85 was undiagnosable with failures swallowed at DEBUG); the full
-    exception repr stays at DEBUG. The line is what users paste into public
-    issues, so ``context`` must not carry the email, and the server's
+    (issue #85 was undiagnosable with failures swallowed at DEBUG). The line
+    is what users paste into public issues, so ``context`` must not carry
+    the email, and the server's
     Retry-After rides along when present (it answers the backoff-tuning
     question without a second ask)."""
     where = f" {context}" if context else ""
@@ -1302,7 +1290,6 @@ def _log_usage_failure(
         # and backoff plus the adaptive cadence are the recovery.
         cause += " (usage-endpoint budget reached; backing off)"
     _logger.warning("Usage fetch failed%s: %s", where, cause)
-    _logger.debug("Usage fetch failure detail%s: %r", where, e)
 
 
 
@@ -1315,7 +1302,6 @@ def build_usage_result(data: dict) -> dict | None:
     the whole fetch as ``bad-response`` (a refused header probe keeps its
     rejection instead, see :func:`_usage_from_probe`).
     """
-    _logger.debug("Usage API response: %s", json.dumps(data, indent=2))
 
     result = {}
 
@@ -1346,7 +1332,7 @@ def build_usage_result(data: dict) -> dict | None:
                     spend_entry["countdown"], spend_entry["clock"] = format_reset(eu["resets_at"])
                 result["spend"] = spend_entry
             except (TypeError, ValueError) as e:
-                _logger.debug("extra_usage parse failed: %r", e)
+                _logger.debug("extra_usage parse failed: %s", type(e).__name__)
 
     # Per-model weekly limits live in the newer ``limits`` array as
     # ``weekly_scoped`` entries carrying a ``scope.model.display_name`` (e.g.
@@ -1588,7 +1574,7 @@ def fetch_usage(access_token: str) -> dict | None:
         return build_usage_result(data)
     except Exception as e:
         kind, _ = _classify_usage_error(e)
-        _log_usage_failure("", e, kind)
+        _log_usage_failure("", kind)
         return None
 
 
@@ -1668,7 +1654,7 @@ def try_fetch_usage_for_account(
             or not oauth
             or not oauth.get("refreshToken")
         ):
-            _log_usage_failure(context, e, kind, retry_after)
+            _log_usage_failure(context, kind, retry_after)
             return UsageOutcome(None, error=kind, retry_after_s=retry_after)
 
         # The server refused the access token and the request came back, so
@@ -1682,7 +1668,7 @@ def try_fetch_usage_for_account(
         else:
             refresh = try_refresh_oauth_credentials(working_credentials)
         if not refresh.credentials:
-            _log_usage_failure(context, e, kind)
+            _log_usage_failure(context, kind)
             dead = refresh.error in ("invalid_grant", "no_refresh_token")
             # Deterministic kinds keep their identity here too — collapsing
             # them to "refresh-failed" would hide the ERROR_NOTES remedy
@@ -1712,11 +1698,11 @@ def try_fetch_usage_for_account(
             return UsageOutcome(build_usage_result(data))
         except Exception as retry_error:
             kind, retry_after = _classify_usage_error(retry_error)
-            _log_usage_failure(context + " after refresh", retry_error, kind, retry_after)
+            _log_usage_failure(context + " after refresh", kind, retry_after)
             return UsageOutcome(None, error=kind, retry_after_s=retry_after)
     except Exception as e:
         kind, retry_after = _classify_usage_error(e)
-        _log_usage_failure(context, e, kind, retry_after)
+        _log_usage_failure(context, kind, retry_after)
         return UsageOutcome(None, error=kind, retry_after_s=retry_after)
 
 
