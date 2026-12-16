@@ -1192,7 +1192,7 @@ class TestCLI:
 
 @pytest.mark.usefixtures("registry_dist")
 class TestUpdateCheckSetting:
-    """The passive update hint honours `updates.check` in settings.json."""
+    """Fleet commands never perform a passive update check."""
 
     def _run_list(self, backup_root: Path):
         with patch("claude_swap.cli.ClaudeAccountSwitcher"), \
@@ -1205,10 +1205,10 @@ class TestUpdateCheckSetting:
             cli.main()
         return network, run
 
-    def test_checks_when_explicitly_enabled(self, tmp_path: Path):
+    def test_skips_check_even_when_explicitly_enabled(self, tmp_path: Path):
         set_setting(tmp_path, "updates.check", "true")
         network, run = self._run_list(tmp_path)
-        network.assert_called_once()
+        network.assert_not_called()
         run.assert_not_called()
 
     def test_missing_setting_skips_the_check(self, tmp_path: Path):
@@ -1272,7 +1272,7 @@ class TestUpdateCheckSetting:
         run.assert_not_called()
         network.assert_not_called()
         assert exc.value.code == 1
-        assert "disabled by updates.check" in capsys.readouterr().err
+        assert "managed by QuotaSwap" in capsys.readouterr().err
         assert (legacy / "settings.json").is_file()
         assert not current.exists()
 

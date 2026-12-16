@@ -14,9 +14,9 @@ from claude_swap.update_check import (
     FAILURE_TTL,
     _detect_install_method,
     _installed_version_on_disk,
-    check_for_update,
+    _upstream_check_for_update as check_for_update,
     held_back_release_notice,
-    run_self_upgrade,
+    _upstream_run_self_upgrade as run_self_upgrade,
 )
 
 

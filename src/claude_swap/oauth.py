@@ -97,11 +97,12 @@ def bearer_request(
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Leaves every redirect unanswered, so urllib raises the 3xx reply as
-    the ``HTTPError`` it is."""
+    """Reject redirect responses before urllib parses their Location."""
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
+    def http_error_302(self, req, fp, code, msg, headers):
         return None
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
 @functools.cache

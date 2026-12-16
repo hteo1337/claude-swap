@@ -116,8 +116,7 @@ class RunSettings:
 
 @dataclass(frozen=True)
 class UpdateSettings:
-    """Update policy (``updates`` section). ``check`` enables the daily update
-    hint and permits ``cswap upgrade`` for registry installs."""
+    """Stored update preference retained for compatibility with upstream."""
 
     check: bool = False
 
@@ -259,7 +258,7 @@ SETTING_SPECS: dict[str, SettingSpec] = {
         ),
         SettingSpec(
             "updates", "check", "check", "bool",
-            help="Enable the daily PyPI update hint and allow cswap upgrade",
+            help="Compatibility setting; updates are managed by QuotaSwap",
         ),
         SettingSpec(
             "usage", "headerProbe", "header_probe", "bool",

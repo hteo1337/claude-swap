@@ -285,7 +285,12 @@ def _updates_allowed() -> bool:
     return load_update_settings(current).check
 
 
-def check_for_update(current_version: str) -> str | None:
+def check_for_update(current_version: str) -> None:
+    """Fleet builds do not check for updates independently."""
+    return None
+
+
+def _upstream_check_for_update(current_version: str) -> str | None:
     """Return a notification string if a newer version exists, else None."""
     try:
         if not _install_origin()[0] or not _updates_allowed():
@@ -507,6 +512,14 @@ def _restart_menubar_if_rebuilt(before: dict) -> None:
 
 
 def run_self_upgrade(current_version: str | None = None) -> int:
+    """Direct fleet installs to the managed updater."""
+    from claude_swap.printer import error
+
+    error("This build is managed by QuotaSwap. Run `qsw claude upgrade` to update.")
+    return 1
+
+
+def _upstream_run_self_upgrade(current_version: str | None = None) -> int:
     """Run the appropriate upgrade command for the current install method.
 
     Returns the subprocess exit code, or 1 if detection failed or the package
