@@ -1,0 +1,32 @@
+{
+  "test_fleet_update_policy[--upgrade]": {
+    "condition": "Condition 2 and round 2 updater refusal",
+    "description": "Refuse the flag before installer detection. The running pin invokes the fixture installer; the minimal fork exits 1 with the QuotaSwap instruction.",
+    "paths": ["/installer_calls", "/result/0", "/result/2"]
+  },
+  "test_fleet_update_policy[update]": {
+    "condition": "Condition 2 and round 2 updater refusal",
+    "description": "Refuse the update alias with the same managed-updater instruction.",
+    "paths": ["/installer_calls", "/result/0", "/result/2"]
+  },
+  "test_fleet_update_policy[upgrade]": {
+    "condition": "Condition 2 and round 2 updater refusal",
+    "description": "Refuse the upgrade command with the same managed-updater instruction.",
+    "paths": ["/installer_calls", "/result/0", "/result/2"]
+  },
+  "test_passive_update_policy_parity": {
+    "condition": "Condition 2 and round 2 passive-check suppression",
+    "description": "An ordinary list command makes no update lookup and emits no hint even with updates.check enabled.",
+    "paths": ["/lookup_calls", "/result/2"]
+  },
+  "test_settings_display_and_history_parity": {
+    "condition": "Condition 2 and the fork's fail-closed update policy",
+    "description": "The updates.check default is false. Model setting display and switch history match the running pin.",
+    "paths": ["/list/settings/13/value"]
+  },
+  "test_update_provenance_and_duplicate_settings_parity": {
+    "condition": "Condition 2 and round 1 provenance and duplicate-key validation",
+    "description": "Reject a selected METADATA with the wrong identity and reject a duplicated opt-in in strict settings.",
+    "paths": ["/duplicate_opt_in", "/verified_registry"]
+  }
+}
