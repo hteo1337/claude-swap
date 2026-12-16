@@ -944,7 +944,7 @@ Examples:
         if result.started and not result.first_use:
             last = switcher.desktop_last_account(account_num)
             if last:
-                warning('{}', _desktop_other_account_note(switcher, email, last))
+                warning('{}', _desktop_other_account_note(switcher, email, last, for_warning=True))
     except Exception as e:
         error("Error: {}", public_error_message(e))
         sys.exit(1)
@@ -954,21 +954,24 @@ Examples:
 
 
 def _desktop_other_account_note(
-    switcher: ClaudeAccountSwitcher, email: str, last_account: str
+    switcher: ClaudeAccountSwitcher, email: str, last_account: str, *,
+    for_warning: bool = False,
 ) -> str:
     """The sentence for a window whose last sign-in was another account
     (``last_account`` as ``desktop_last_account`` gives it)."""
-    who = (
-        authored_message("an account cswap does not manage") if last_account == "other"
-        else authored_message(
-            "Account-{} ({})", diagnostic_id(last_account),
-            diagnostic_id(switcher.account_identity(last_account)["email"], email=True),
+    other_email = None if last_account == "other" else switcher.account_identity(last_account)["email"]
+    if for_warning:
+        who = (
+            authored_message("an account cswap does not manage") if other_email is None
+            else authored_message("Account-{} ({})", diagnostic_id(last_account),
+                                  diagnostic_id(other_email, email=True))
         )
-    )
-    return authored_message(
-        "Last signed in as {}, not {}. Sign out in that window and sign in again to change it.",
-        who, diagnostic_id(email, email=True),
-    )
+        return authored_message(
+            "Last signed in as {}, not {}. Sign out in that window and sign in again to change it.",
+            who, diagnostic_id(email, email=True),
+        )
+    who = "an account cswap does not manage" if other_email is None else f"Account-{last_account} ({other_email})"
+    return f"Last signed in as {who}, not {email}. Sign out in that window and sign in again to change it."
 
 
 def _print_desktop_windows(switcher: ClaudeAccountSwitcher) -> None:

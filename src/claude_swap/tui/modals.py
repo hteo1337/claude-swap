@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 from dataclasses import dataclass
 
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -12,6 +13,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, Static
 
 from claude_swap.diagnostics import render_emission, rendered_diagnostic
+from claude_swap.identity_format import AccountDisplayText
 
 
 class ConfirmModal(ModalScreen[bool]):
@@ -34,7 +36,10 @@ class ConfirmModal(ModalScreen[bool]):
         super().__init__()
         self._title = title
         caller = sys._getframe(1)
-        self._message = render_emission(message, caller.f_code.co_filename, caller.f_lineno, ("ConfirmModal",))
+        self._message = (
+            message if type(message) is AccountDisplayText
+            else render_emission(message, caller.f_code.co_filename, caller.f_lineno, ("ConfirmModal",))
+        )
         self._yes_label = yes_label
 
     def compose(self) -> ComposeResult:
@@ -137,7 +142,7 @@ class AddTokenModal(ModalScreen["TokenForm | None"]):
 
 
 class OutputModal(ModalScreen[None]):
-    """Scrollable display of bounded action diagnostics."""
+    """Scrollable display of account results and bounded action diagnostics."""
 
     BINDINGS = [Binding("escape,q,enter", "dismiss_modal", "Close", show=False)]
 
@@ -145,7 +150,10 @@ class OutputModal(ModalScreen[None]):
         super().__init__()
         self._title = rendered_diagnostic(title, "Action")
         lines = (output,) if isinstance(output, str) else output
-        self._output = "\n".join(rendered_diagnostic(line) for line in lines)
+        self._output = "\n".join(
+            Text.from_ansi(line).plain if type(line) is AccountDisplayText else rendered_diagnostic(line)
+            for line in lines
+        )
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-box modal-box-wide"):

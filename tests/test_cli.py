@@ -2319,7 +2319,7 @@ class TestDesktopCommand:
         lines = out.splitlines()
         assert "1: home@x.com   never opened" in lines[1]
         assert "2: work@co.com  open" in lines[2] and "2 MB" in lines[2]
-        assert "an account cswap does not manage, not w***@c***" in lines[3]
+        assert "an account cswap does not manage, not work@co.com" in lines[3]
         assert "no account's: gone_x.com" in out
 
     def test_list_says_when_open_windows_cannot_be_told(self, capsys):

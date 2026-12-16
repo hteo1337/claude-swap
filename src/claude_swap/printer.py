@@ -15,6 +15,7 @@ from contextvars import ContextVar
 from pathlib import Path
 
 from claude_swap.diagnostics import render_emission
+from claude_swap.identity_format import AccountDisplayText
 
 # ANSI escape codes -- structural, theme-independent
 _RESET = "\033[0m"
@@ -210,6 +211,14 @@ def _print_diagnostic(message: str, color: str, file) -> None:
     if captured is not None:
         captured.append(message)
     print(_style(message, _pal(color)), file=file)
+
+
+def print_account_display(message: str) -> None:
+    """Print an account result and preserve its identity in the TUI result."""
+    captured = _diagnostic_capture.get()
+    if captured is not None:
+        captured.append(AccountDisplayText(message))
+    print(message)
 
 
 def error(template: str | BaseException, *fields: object) -> None:

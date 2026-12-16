@@ -240,16 +240,6 @@ def diagnostic_data(value: object, pattern: re.Pattern | None = None, *, limit: 
     return _DiagnosticText("<redacted>")
 
 
-def diagnostic_email(value: object) -> _DiagnosticText:
-    """Validate the full email identity required by structured account consumers."""
-    return diagnostic_data(value, _EMAIL_ID) if value != "" else authored_message("")
-
-
-def diagnostic_uuid(value: object) -> _DiagnosticText:
-    """Validate a structured organization identity, allowing the personal-account sentinel."""
-    return diagnostic_data(value, _UUID) if value != "" else authored_message("")
-
-
 _USAGE_ERROR_NAMES = frozenset({
     "bad-response", "consume-busy", "invalid_client", "invalid_grant",
     "live-login", "login-unverified", "network", "no-access-token",

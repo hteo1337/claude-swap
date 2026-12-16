@@ -2,6 +2,10 @@
 
 import re
 
+
+class AccountDisplayText(str):
+    """Structured account text for an identity-bearing UI field."""
+
 # Slots are canonical positive decimal numbers. Account creation has no
 # application-level upper bound.
 SLOT_PATTERN = r"[1-9][0-9]*"

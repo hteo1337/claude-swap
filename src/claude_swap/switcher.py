@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from claude_swap.identity_format import capture_email, valid_email
+from claude_swap.identity_format import AccountDisplayText, capture_email, valid_email
 from claude_swap.diagnostics import (
     authored_message,
     diagnostic_choice,
@@ -98,6 +98,7 @@ from claude_swap.printer import (
     format_age,
     ide_short_name,
     muted,
+    print_account_display,
     warning,
     yellowed,
 )
@@ -2707,7 +2708,7 @@ class ClaudeAccountSwitcher:
 
         verb = "disabled" if disabled else "enabled"
         if bool(record.get("disabled")) == disabled:
-            print(dimmed(f"Account-{account_num} ({email}) is already {verb}."))
+            print_account_display(dimmed(f"Account-{account_num} ({email}) is already {verb}."))
             return
 
         if disabled:
@@ -2718,7 +2719,7 @@ class ClaudeAccountSwitcher:
         self._write_json(self.sequence_file, data)
         self._logger.info('%s account %s: %s', verb.capitalize(), diagnostic_id(account_num), diagnostic_id(email, email=True))
 
-        print(f"{accent(verb.capitalize())} Account-{account_num} ({email}).")
+        print_account_display(f"{accent(verb.capitalize())} Account-{account_num} ({email}).")
 
         if disabled:
             active = data.get("activeAccountNumber")
@@ -4894,7 +4895,7 @@ class ClaudeAccountSwitcher:
 
             tag = self._get_display_tag(current_email, matched_org_name, current_org_uuid)
             self._logger.info('Updated credentials for account %s: %s', diagnostic_id(account_num), diagnostic_id(current_email, email=True))
-            print(
+            print_account_display(
                 f"{accent('Updated credentials')} for Account {account_num} "
                 f"({current_email} {muted(f'[{tag}]')})."
             )
@@ -5072,7 +5073,7 @@ class ClaudeAccountSwitcher:
         self._logger.info('Added account %s: %s (org: %s)', diagnostic_id(account_num), diagnostic_id(current_email, email=True), organization_uuid or 'personal')
         if migrate_from:
             print(f"{dimmed(f'Moved from slot {migrate_from} → {slot}')}")
-        print(f"{accent('Added')} Account {account_num}: {current_email} {muted(f'[{tag}]')}")
+        print_account_display(f"{accent('Added')} Account {account_num}: {current_email} {muted(f'[{tag}]')}")
 
     def add_account_from_token(
         self,
@@ -5196,7 +5197,7 @@ class ClaudeAccountSwitcher:
             self._write_json(self.sequence_file, seq)
             kind_label = "API key" if is_api_key else "token"
             self._logger.info('Updated %s for account %s: %s', kind_label, diagnostic_id(account_num), diagnostic_id(email, email=True))
-            print(
+            print_account_display(
                 f"{accent(f'Updated {kind_label}')} for Account {account_num} "
                 f"({email} {muted('[personal]')})."
             )
@@ -5312,7 +5313,7 @@ class ClaudeAccountSwitcher:
         self._logger.info('Added account %s from %s: %s', diagnostic_id(account_num), source_label, diagnostic_id(email, email=True))
         if migrate_from:
             print(f"{dimmed(f'Moved from slot {migrate_from} → {slot}')}")
-        print(
+        print_account_display(
             f"{accent('Added')} Account {account_num}: {email} "
             f"{muted('[personal]')} {muted(f'(from {source_label})')}"
         )
@@ -5517,7 +5518,7 @@ class ClaudeAccountSwitcher:
             self._logger.info(
                 'Added account %s by sign-in: %s (org: %s)', diagnostic_id(account_num), result.email, result.organization_uuid or 'personal'
             )
-            print(f"{accent('Added')} Account {account_num}: {who}")
+            print_account_display(f"{accent('Added')} Account {account_num}: {who}")
             live = self._get_current_account()
             state = (
                 f"Claude Code is still signed in as {live[0]}."
@@ -5542,7 +5543,7 @@ class ClaudeAccountSwitcher:
             ) from None
         for message in activation_warnings:
             warning('{}', message)
-        print(f"{accent('Updated credentials')} for Account {account_num} ({who}).")
+        print_account_display(f"{accent('Updated credentials')} for Account {account_num} ({who}).")
         if is_live:
             print(dimmed("Claude Code now uses the new login."))
         if target is None:
@@ -5775,7 +5776,7 @@ class ClaudeAccountSwitcher:
 
         self._write_json(self.sequence_file, data)
         self._logger.info('Removed account %s: %s', diagnostic_id(account_num), diagnostic_id(email, email=True))
-        print(f"{accent('Removed')} Account-{account_num} ({email})")
+        print_account_display(f"{accent('Removed')} Account-{account_num} ({email})")
 
         self._prune_mappings(email, account_info.get("organizationUuid", ""))
 
@@ -8197,10 +8198,10 @@ class ClaudeAccountSwitcher:
         switched = from_ref != to_ref
         if switched:
             reason = "switched"
-            message = authored_message("Switched to Account-{} ({})", diagnostic_id(to_ref["number"]), diagnostic_id(to_ref["email"], email=True))
+            message = AccountDisplayText(f"Switched to Account-{to_ref['number']} ({to_ref['email']})")
         else:
             reason = "already-active"
-            message = authored_message("Already on Account-{} ({})", diagnostic_id(to_ref["number"]), diagnostic_id(to_ref["email"], email=True))
+            message = AccountDisplayText(f"Already on Account-{to_ref['number']} ({to_ref['email']})")
         return {
             "schemaVersion": SCHEMA_VERSION,
             "switched": switched,
@@ -8641,10 +8642,7 @@ class ClaudeAccountSwitcher:
                         from_ref=current_ref,
                         to_ref=current_ref,
                         warnings=warnings,
-                        message=authored_message(
-                            'Already on Account-{} ({})',
-                            diagnostic_id(next_account), diagnostic_id(current_email, email=True),
-                        ),
+                        message=AccountDisplayText(f"Already on Account-{next_account} ({current_email})"),
                     )
                 print(
                     f"{accent('Already on')} Account-{next_account} ({current_email})"
@@ -8762,10 +8760,7 @@ class ClaudeAccountSwitcher:
                         reason="already-active",
                         from_ref=ref,
                         to_ref=ref,
-                        message=authored_message(
-                            'Already on Account-{} ({})',
-                            diagnostic_id(target_account), diagnostic_id(email, email=True),
-                        ),
+                        message=AccountDisplayText(f"Already on Account-{target_account} ({email})"),
                     )
 
         op = self._perform_switch(

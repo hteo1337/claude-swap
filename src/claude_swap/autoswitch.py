@@ -54,7 +54,7 @@ from typing import ClassVar
 
 from claude_swap.diagnostics import (
     authored_message,
-    diagnostic_choice, diagnostic_email, diagnostic_id, diagnostic_status, join_diagnostics, rendered_diagnostic,
+    diagnostic_choice, diagnostic_id, diagnostic_status, join_diagnostics, rendered_diagnostic,
     exception_summary,
     public_error_message,
 )
@@ -358,16 +358,11 @@ class PollEvent(AutoSwitchEvent):
             err = self.fetch_errors.get(num)
             used = (authored_message("usage unknown ({})", diagnostic_status(err))
                     if err else authored_message("usage unknown"))
-        others = join_diagnostics(
-            (authored_message("#{}: {}", diagnostic_id(n), self._describe(n))
-             for n in self.headroom if n != num),
-            separator=", ",
+        others = ", ".join(
+            f"#{n}: {self._describe(n)}" for n in self.headroom if n != num
         )
-        tail = authored_message(" | others: {}", others) if others else authored_message("")
-        return authored_message(
-            "Account-{} ({}): {} (switch at {}%){}", diagnostic_id(num),
-            diagnostic_email(self.active.get("email")), used, pct_label(line), tail,
-        )
+        tail = f" | others: {others}" if others else ""
+        return f"Account-{num} ({self.active.get('email')}): {used} (switch at {pct_label(line)}%){tail}"
 
 
 @dataclass(frozen=True)
@@ -391,17 +386,13 @@ class SwitchEvent(AutoSwitchEvent):
         }
 
     def human(self) -> str:
-        src = (authored_message("Account-{}", diagnostic_id(self.from_ref.get("number")))
-               if self.from_ref else authored_message("(none)"))
-        dst = (authored_message(
-            "Account-{} ({})", diagnostic_id(self.to_ref.get("number")),
-            diagnostic_id(self.to_ref.get("email"), email=True),
-        ) if self.to_ref else authored_message("?"))
-        prefix = authored_message("[dry-run] would switch") if self.dry_run else authored_message("Switched")
+        src = f"Account-{self.from_ref.get('number')}" if self.from_ref else "(none)"
+        dst = f"Account-{self.to_ref.get('number')} ({self.to_ref.get('email')})" if self.to_ref else "?"
+        prefix = "[dry-run] would switch" if self.dry_run else "Switched"
         trigger = diagnostic_choice(
             self.trigger, "proactive", "at-limit", "failover", "consume-first", "priority", "active-stale",
         ) or authored_message("unknown trigger")
-        return authored_message("{} {} -> {} ({})", prefix, src, dst, trigger)
+        return f"{prefix} {src} -> {dst} ({trigger})"
 
 
 @dataclass(frozen=True)
@@ -429,11 +420,10 @@ class QuarantineEvent(AutoSwitchEvent):
         return {"number": self.number, "email": self.email, "reason": self.reason}
 
     def human(self) -> str:
-        number = diagnostic_id(self.number)
-        return authored_message(
-            "Account-{} ({}) quarantined: {}. "
-            "Log in with it and run 'cswap --add-account --slot {}' to recover.",
-            number, diagnostic_id(self.email, email=True), public_switch_reason(self.reason), number,
+        reason = public_switch_reason(self.reason)
+        return (
+            f"Account-{self.number} ({self.email}) quarantined: {reason}. "
+            f"Log in with it and run 'cswap --add-account --slot {self.number}' to recover."
         )
 
 
@@ -448,10 +438,7 @@ class UnquarantineEvent(AutoSwitchEvent):
         return {"number": self.number, "email": self.email, "reason": self.reason}
 
     def human(self) -> str:
-        return authored_message(
-            "Account-{} ({}) back in rotation ({})", diagnostic_id(self.number),
-            diagnostic_id(self.email, email=True), public_switch_reason(self.reason),
-        )
+        return f"Account-{self.number} ({self.email}) back in rotation ({public_switch_reason(self.reason)})"
 
 
 @dataclass(frozen=True)

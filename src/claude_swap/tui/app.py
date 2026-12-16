@@ -13,6 +13,7 @@ import time
 from dataclasses import replace
 from functools import partial
 
+from rich.text import Text
 from textual.app import App, SuspendNotSupported
 from textual.binding import Binding
 from textual.reactive import reactive
@@ -24,6 +25,7 @@ from claude_swap.diagnostics import (
 )
 from claude_swap.json_output import public_switch_reason
 from claude_swap import printer
+from claude_swap.identity_format import AccountDisplayText
 from claude_swap.models import AccountSnapshot, AccountsSnapshot, org_tag_shown
 from claude_swap.snapshot_source import account_identity
 from claude_swap.settings import load_settings, load_ui_settings, set_setting
@@ -292,9 +294,8 @@ class CswapApp(App):
         if "switched" in payload:
             if payload.get("switched"):
                 to = payload.get("to") or {}
-                target = (diagnostic_id(to["email"], email=True) if to.get("email")
-                          else authored_message("account {}", diagnostic_id(to.get("number"))))
-                self.notify("Switched to {}", target, title="Switch")
+                target = to.get("email") or f"account {to.get('number')}"
+                super().notify(AccountDisplayText(f"Switched to {target}"), title="Switch")
             else:
                 self.notify("{}", public_switch_reason(payload.get("reason")),
                             title="No switch", severity="warning")
@@ -305,7 +306,11 @@ class CswapApp(App):
                 result.diagnostics or (authored_message("Action completed."),),
             ))
         elif result.diagnostics:
-            self.notify("{}", rendered_diagnostic(result.diagnostics[0]))
+            first = result.diagnostics[0]
+            if type(first) is AccountDisplayText:
+                super().notify(AccountDisplayText(Text.from_ansi(first).plain))
+            else:
+                self.notify("{}", rendered_diagnostic(first))
         elif result.output.strip():
             self.notify("Action completed.")
 
@@ -343,11 +348,10 @@ class CswapApp(App):
         desktop_note = self.switcher.desktop_removal_note(number)
         self.push_screen(
             ConfirmModal(
-                authored_message(
-                    "Remove account {} ({})?\n\n"
-                    "Its stored credentials and config backup are deleted.{}",
-                    diagnostic_id(number), diagnostic_id(email, email=True),
-                    authored_message("\n\n{}", rendered_diagnostic(desktop_note)) if desktop_note else authored_message(""),
+                AccountDisplayText(
+                    f"Remove account {number} ({email})?\n\n"
+                    "Its stored credentials and config backup are deleted."
+                    + (f"\n\n{rendered_diagnostic(desktop_note)}" if desktop_note else "")
                 ),
                 title="Remove account",
                 yes_label="Remove",
@@ -442,10 +446,7 @@ class CswapApp(App):
         if occupant is not None:
             self.push_screen(
                 ConfirmModal(
-                    authored_message(
-                        "Slot {} is occupied by {}. Overwrite?",
-                        diagnostic_id(form.slot), diagnostic_id(occupant, email=True),
-                    ),
+                    AccountDisplayText(f"Slot {form.slot} is occupied by {occupant}. Overwrite?"),
                     title="Overwrite slot",
                     yes_label="Overwrite",
                 ),

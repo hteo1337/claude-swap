@@ -18,7 +18,7 @@ from claude_swap.diagnostics import (
     diagnostic_status, exception_summary,
     public_error_message, rendered_diagnostic,
 )
-from claude_swap.identity_format import slot_text, valid_organization_uuid
+from claude_swap.identity_format import AccountDisplayText, slot_text, valid_organization_uuid
 from claude_swap.models import AccountPolicy
 from claude_swap.poll_policy import parse_reset_ts
 from claude_swap.settings import MODEL_NAME_PATTERN
@@ -89,6 +89,8 @@ def public_timestamp(value: object) -> str:
 def bounded_json(value: object, field: str = "") -> object:
     """Bound diagnostics while preserving account email identities as stored."""
     if isinstance(value, str):
+        if field == "message" and type(value) is AccountDisplayText:
+            return value
         if field in _DIAGNOSTIC_FIELDS:
             return rendered_diagnostic(value, "" if value == "" else "<redacted>")
         if field in {"usageError", "fetchErrors"}:

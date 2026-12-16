@@ -77,7 +77,19 @@ def _diagnostic_issues(tree, name):
                     called in _DISPLAY_SINKS and receiver not in {"logger", "_logger"}
                     and isinstance(arg, ast.Call) and _name(arg.func) in _RENDERED_ARGUMENTS
                 )
-                if not (literal or rendered):
+                identity_display = (
+                    isinstance(arg, ast.Call) and _name(arg.func) == "AccountDisplayText"
+                    and (
+                        (name == "tui/app.py" and (
+                            called == "ConfirmModal"
+                            or (called == "notify" and isinstance(node.func, ast.Attribute)
+                                and isinstance(node.func.value, ast.Call)
+                                and _name(node.func.value.func) == "super")
+                        ))
+                        or (name == "menubar.py" and called == "notification" and receiver == "rumps")
+                    )
+                )
+                if not (literal or rendered or identity_display):
                     yield node.lineno, "diagnostic template is not a source literal"
             if called == "authored_message":
                 if not node.args or not (
@@ -166,6 +178,15 @@ def test_ast_check_requires_literal_log_and_warning_templates(call):
 ])
 def test_diagnostic_ids_only_show_known_shapes(value, email, expected):
     assert diagnostic_id(value, email=email) == expected
+
+
+def test_ast_check_keeps_account_display_out_of_diagnostic_sinks():
+    for call in (
+        "warning(AccountDisplayText(value))",
+        "logger.info(AccountDisplayText(value))",
+        "self.notify(AccountDisplayText(value))",
+    ):
+        assert list(_diagnostic_issues(ast.parse(call), "tui/app.py"))
 
 
 @pytest.mark.parametrize("call", [

@@ -30,8 +30,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import ClassVar
 
+from claude_swap.identity_format import AccountDisplayText
 from claude_swap.diagnostics import (
-    authored_message, diagnostic_choice, diagnostic_data, diagnostic_email, diagnostic_id, exception_summary,
+    authored_message, diagnostic_choice, diagnostic_data, diagnostic_id, exception_summary,
     public_error_message, render_emission, rendered_diagnostic,
 )
 from claude_swap import launch_agent, oauth, pace
@@ -431,8 +432,7 @@ def format_account_label(
     use), last so its position is what stays constant in a proportional-font
     NSMenu row.
     """
-    address = diagnostic_email(email)
-    label = f"{diagnostic_data(alias)}  ({address})" if alias else address
+    label = f"{alias}  ({email})" if alias else email
     marker = "  (disabled)" if disabled else ""
     row = f"{num}  {label}{marker}  {usage_summary(usage, now, fetched_at)}"
     note = oauth.format_login_expiry(login_expires_at, quarantined, now)
@@ -489,7 +489,7 @@ def format_title(
         now = time.time()
     segments: list[str] = []
     if settings.show_account_name:
-        segments.append(diagnostic_data(alias) if alias else _local_part(diagnostic_email(active_email)))
+        segments.append(alias if alias else _local_part(active_email))
     if isinstance(active_usage, dict) and isinstance(active_usage.get("rejected"), dict):
         segments.append("rejected (!)")
     windows = active_usage if isinstance(active_usage, dict) else {}
@@ -1055,10 +1055,10 @@ def run(switcher) -> int:
                 events, self._engine_events = self._engine_events, []
             for ev in events:
                 if ev.kind == "switch" and not getattr(ev, "dry_run", False):
-                    notification("claude-swap", "Auto-switched account", rendered_diagnostic(ev.human()))
+                    rumps.notification("claude-swap", "Auto-switched account", AccountDisplayText(ev.human()))
                     self.refresh_async()  # reflect the switch promptly
                 elif ev.kind == "account-quarantined":
-                    notification("claude-swap", "Account quarantined", rendered_diagnostic(ev.human()))
+                    rumps.notification("claude-swap", "Account quarantined", AccountDisplayText(ev.human()))
                 elif ev.kind == "all-exhausted":
                     notification("claude-swap", "All accounts exhausted", rendered_diagnostic(ev.human()))
                 elif ev.kind == "config-warning":
