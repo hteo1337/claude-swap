@@ -28,6 +28,8 @@ from claude_swap.exceptions import (
     SignInError,
     SwitchError,
     ValidationError,
+    filesystem_error_repr,
+    is_filesystem_error,
 )
 from claude_swap import oauth, subscription
 from claude_swap.claude_locks import claude_config_lock, claude_credentials_lock
@@ -574,7 +576,15 @@ def _same_directory(left: Path, right: Path) -> bool:
         return left == right
 
 
-
+def _filesystem_log_details(error: Exception) -> tuple[str, bool]:
+    """Keep local tracebacks when they cannot expose a chained failure."""
+    local = is_filesystem_error(error)
+    if local and error.__cause__ is None and (
+        error.__context__ is None or error.__suppress_context__
+    ):
+        return "", True
+    detail = str(error) if local else type(error).__name__
+    return f" ({detail})", False
 
 
 class ClaudeAccountSwitcher:
@@ -1854,7 +1864,7 @@ class ClaudeAccountSwitcher:
                         self._delete_config_backup(num, email)
             except Exception as e:
                 failures += 1
-                detail = str(e) if isinstance(e, OSError) else type(e).__name__
+                detail = str(e) if is_filesystem_error(e) else type(e).__name__
                 self._logger.error(
                     f"Rollback {kind} restore failed for slot {num}: {detail}"
                 )
@@ -2929,7 +2939,7 @@ class ClaudeAccountSwitcher:
                     adopted_creds = self._adopt_stashed_successor(
                         account_num, email, current
                     )
-                except CredentialReadError:
+                except CredentialReadError as e:
                     # The slot's only successor is unreadable. Deferring is
                     # right -- the bytes are the SOLE copy of a generation
                     # this slot already consumed, and nothing on disk tells
@@ -2944,9 +2954,10 @@ class ClaudeAccountSwitcher:
                     # only they can clear (unlock the Keychain, fix the
                     # mode, remount the volume) or drop
                     # (`cswap unclaimed --purge`).
+                    suffix, trace = _filesystem_log_details(e)
                     self._logger.info(
                         "Account %s's stashed successor is unreadable; "
-                        "deferring the refresh.", account_num,
+                        "deferring the refresh.%s", account_num, suffix, exc_info=trace,
                     )
                     return oauth.RefreshOutcome(None, "stash-unreadable")
                 if adopted_creds is not None:
@@ -3027,7 +3038,7 @@ class ClaudeAccountSwitcher:
                 "refresh to the next pass.", account_num,
             )
             return oauth.RefreshOutcome(None, "transient")
-        except Exception:
+        except Exception as e:
             # No POST has been issued yet, so no grant of ours is
             # outstanding — degrade to transient instead of raising through
             # the never-raises collect pass.
@@ -3049,9 +3060,10 @@ class ClaudeAccountSwitcher:
             # ours is outstanding, so deferring costs a pass and spends
             # nothing. The cost of the advanced case is only that the next
             # pass re-reads a slot that is already fresh.
+            suffix, trace = _filesystem_log_details(e)
             self._logger.warning(
-                "Pre-consume window failed for account %s; deferring.",
-                account_num,
+                "Pre-consume window failed for account %s; deferring.%s",
+                account_num, suffix, exc_info=trace,
             )
             return oauth.RefreshOutcome(None, "transient")
 
@@ -3212,15 +3224,16 @@ class ClaudeAccountSwitcher:
                     "Slot lock unavailable after consuming account %s's "
                     "grant; successor stashed for the next pass.",
                 )
-        except Exception:
+        except Exception as e:
             # The grant IS consumed and callers (the thread-pooled collect
             # pass) promise never to raise: a persist OR stash failure must
             # not escape. Last resort is the stash; if that also fails
             # (same-dir I/O error, e.g. disk full), the successor survives
             # only in this return value — say so loudly.
+            suffix, trace = _filesystem_log_details(e)
             self._logger.warning(
                 "Persisting account %s's refreshed credential failed; "
-                "stashing instead.", account_num,
+                "stashing instead.%s", account_num, suffix, exc_info=trace,
             )
             try:
                 stash_successor(
@@ -3228,17 +3241,18 @@ class ClaudeAccountSwitcher:
                     "Persist failed after consuming account %s's grant; "
                     "successor stashed for the next pass.",
                 )
-            except Exception:
+            except Exception as e:
                 # Both the persist and the stash failed. stash_successor sets
                 # stashed_reason after its write, so a raising write left it
                 # empty and the guard below reported success on a spent grant
                 # with nothing stashed.
                 stashed_reason = "consume-gate-unpersisted"
+                suffix, trace = _filesystem_log_details(e)
                 self._logger.error(
                     "Account %s's consumed successor could not be persisted "
                     "or stashed — it survives only for this pass. Fix the "
                     "storage failure, then `cswap login %s` if the slot "
-                    "strikes.", account_num, account_num,
+                    "strikes.%s", account_num, account_num, suffix, exc_info=trace,
                 )
         if stashed_reason in _DEMOTING_STASH_REASONS:
             # The successor is parked, not persisted: the slot still holds the
@@ -6440,13 +6454,14 @@ class ClaudeAccountSwitcher:
                 account_num,
             )
             return _defer(force_refresh)
-        except Exception:
+        except Exception as e:
             # _fetch_account_usage promises never to raise into the collect
             # pass (a raising worker would kill the whole pass for every
             # account). Config/lock-file I/O errors land here.
+            suffix, trace = _filesystem_log_details(e)
             self._logger.warning(
                 "Active-token refresh for account %s failed unexpectedly; "
-                "deferring to the next pass.", account_num,
+                "deferring to the next pass.%s", account_num, suffix, exc_info=trace,
             )
             return _defer(force_refresh)
 
@@ -6600,11 +6615,12 @@ class ClaudeAccountSwitcher:
                 )
         except LockError:
             return  # holder is mid-operation; the next pass retries
-        except Exception:
+        except Exception as e:
+            suffix, trace = _filesystem_log_details(e)
             self._logger.warning(
                 "Backup resync for account %s failed; the recovery branch's "
-                "newer-generation check still guards the next expiry.",
-                account_num,
+                "newer-generation check still guards the next expiry.%s",
+                account_num, suffix, exc_info=trace,
             )
 
     def _static_usage_sentinel(
@@ -6718,15 +6734,16 @@ class ClaudeAccountSwitcher:
                 adopted = self._adopt_session_credential(str(num), email, org_uuid)
             except LockError:
                 adopted = None
-            except Exception:
+            except Exception as e:
                 # Never raises: this runs one worker per slot under
                 # ``_run_usage_fetches``'s executor.map, where a raise
                 # discards every slot's result for the pass (and the auto
                 # engine's whole tick). The store write re-raises a failed
                 # file write, and the lock file's own open can fail likewise.
+                detail = str(e) if is_filesystem_error(e) else type(e).__name__
                 self._logger.warning(
                     f"Could not adopt account {num}'s session profile "
-                    "credential into its backup"
+                    f"credential into its backup: {detail}"
                 )
                 adopted = None
             if adopted:
@@ -7244,10 +7261,11 @@ class ClaudeAccountSwitcher:
                 )
         except LockError:
             adopted = None
-        except (ClaudeSwitchError, OSError):
+        except (ClaudeSwitchError, OSError) as e:
+            detail = str(e) if is_filesystem_error(e) else type(e).__name__
             self._logger.warning(
                 f"Could not adopt account {slot}'s session profile "
-                "credential into its backup"
+                f"credential into its backup: {detail}"
             )
             adopted = None
         if not adopted:
@@ -8697,7 +8715,7 @@ class ClaudeAccountSwitcher:
         try:
             live = self._read_credentials()
         except Exception as e:
-            self._logger.debug("Pre-lock live credential read failed: %s", type(e).__name__)
+            self._logger.debug("Pre-lock live credential read failed: %s", filesystem_error_repr(e))
             return result
         result["live"] = live
         if not live:
@@ -8720,11 +8738,11 @@ class ClaudeAccountSwitcher:
             return result  # raw API key / garbled JSON — nothing to resolve
         try:
             result["resolved"] = oauth.fetch_oauth_profile(access_token)
-        except Exception:
+        except Exception as e:
             # fetch_oauth_profile swallows its own failures; this belt keeps
             # the invariant structural — the oracle is advisory and must
             # never fail a switch.
-            self._logger.debug("Profile resolution raised")
+            self._logger.debug("Profile resolution raised: %s", filesystem_error_repr(e))
         return result
 
     def _classify_outgoing_credential(
@@ -9142,11 +9160,12 @@ class ClaudeAccountSwitcher:
                 foreign_slot,
             )
             return True
-        except (OSError, LockError):
+        except (OSError, LockError) as e:
+            suffix, trace = _filesystem_log_details(e)
             self._logger.warning(
                 "Could not advance account %s's backup to its newer live "
-                "credential; the safety copy keeps it.",
-                foreign_slot,
+                "credential; the safety copy keeps it.%s",
+                foreign_slot, suffix, exc_info=trace,
             )
             return False
 
@@ -9647,7 +9666,7 @@ class ClaudeAccountSwitcher:
                 )
 
             except Exception as e:
-                cause = str(e) if isinstance(e, ClaudeSwitchError) else type(e).__name__
+                cause = str(e) if is_filesystem_error(e) or isinstance(e, ClaudeSwitchError) else type(e).__name__
                 self._logger.error("Switch failed: %s, attempting rollback", cause)
                 if transaction.completed_steps:
                     success = transaction.rollback(self)
@@ -9672,8 +9691,8 @@ class ClaudeAccountSwitcher:
             print(f"{accent('Switched to')} Account-{target_account} ({target_email})")
             try:
                 self.list_accounts()
-            except Exception:
-                self._logger.warning("Post-switch usage display failed")
+            except Exception as e:
+                self._logger.warning("Post-switch usage display failed: %s", filesystem_error_repr(e))
                 print(dimmed("  (usage display unavailable — run `cswap --list` to retry)"))
             print()
             self._print_switch_followup()
@@ -9783,16 +9802,17 @@ class ClaudeAccountSwitcher:
                     current_account or "unmanaged",
                     None,
                 )
-            except Exception:
+            except Exception as e:
+                detail = str(e) if is_filesystem_error(e) else type(e).__name__
                 if not force_activate:
                     raise SwitchError(
                         "Could not preserve the live credential before "
-                        "activation (safety-copy write failed); "
+                        f"activation (safety-copy write failed: {detail}); "
                         "aborting rather than destroying it"
                     ) from None
                 msg = (
                     "Could not preserve the replaced live credential "
-                    "(safety-copy write failed) — proceeding "
+                    f"(safety-copy write failed: {detail}) — proceeding "
                     "because --force explicitly rewrites the live login."
                 )
                 if emit_output:
@@ -9862,17 +9882,16 @@ class ClaudeAccountSwitcher:
                     # shows it an empty file (#419).
                     atomic_write_text(config_path, rollback_config_text)
                 except Exception as e:
-                    detail = str(e) if isinstance(e, OSError) else type(e).__name__
+                    detail = str(e) if is_filesystem_error(e) else type(e).__name__
                     self._logger.error(
                         f"Failed to rollback config: {detail}"
                     )
             if creds_written and rollback_creds is not None:
                 try:
                     self._write_credentials(rollback_creds)
-                except Exception:
-                    self._logger.error(
-                        "Failed to rollback credentials"
-                    )
+                except Exception as e:
+                    detail = str(e) if is_filesystem_error(e) else type(e).__name__
+                    self._logger.error(f"Failed to rollback credentials: {detail}")
             raise
 
         if force_activate and current_identity is not None:

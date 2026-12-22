@@ -1491,3 +1491,32 @@ def test_keychain_command_errors_omit_subprocess_output(monkeypatch):
         with pytest.raises(macos_keychain.KeychainError) as error:
             operation("fixture-service", "fixture-account")
         assert str(error.value) == f"security {command} failed (rc=1)"
+
+
+@pytest.mark.no_keychain_fake
+def test_keychain_decode_failure_keeps_backend_usable(macos_switcher, monkeypatch):
+    def fail_decode(*args, **kwargs):
+        raise UnicodeDecodeError("utf-8", b"fixture-output\xff", 14, 15, "invalid start byte")
+
+    store = macos_switcher._store
+    monkeypatch.setattr(macos_keychain.spawn, "run", fail_decode)
+    monkeypatch.setattr(store, "_keychain_usable_cache", True)
+    for operation, args in (
+        (macos_keychain.get_password, ("fixture-service", "fixture-account")),
+        (macos_keychain.set_password, ("fixture-service", "fixture-account", "fixture-value")),
+        (macos_keychain.delete_password, ("fixture-service", "fixture-account")),
+    ):
+        with pytest.raises(UnicodeDecodeError) as error:
+            store._kc_call(operation, *args)
+        assert error.value.object == b""
+        assert error.value.__suppress_context__
+        assert store._use_keychain()
+        assert not store._keychain_op_failed
+
+    def fail_if_file_write(_credential):
+        pytest.fail("a Keychain decode failure must not write a fallback file")
+
+    monkeypatch.setattr(store, "_write_active_credentials_file", fail_if_file_write)
+    with pytest.raises(UnicodeDecodeError):
+        store._write_oauth_credentials('{"claudeAiOauth": {}}')
+    assert store._use_keychain()

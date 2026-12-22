@@ -1,6 +1,21 @@
 """Custom exceptions for Claude Switch."""
 
 
+from urllib.error import URLError
+
+
+def is_filesystem_error(error: Exception) -> bool:
+    """Identify OSError diagnostics that can retain their local path and errno."""
+    return isinstance(error, OSError) and not isinstance(error, URLError)
+
+
+def filesystem_error_repr(error: Exception) -> str:
+    """Preserve repr-style filesystem diagnostics, including attached paths."""
+    if not is_filesystem_error(error):
+        return type(error).__name__
+    return str(error) if error.filename is not None else repr(error)
+
+
 class ClaudeSwitchError(Exception):
     """Base exception for Claude Switch errors."""
 

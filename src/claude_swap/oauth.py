@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
+from claude_swap.exceptions import filesystem_error_repr
 from claude_swap.printer import warning as print_warning
 
 OAUTH_BETA_HEADER = "oauth-2025-04-20"
@@ -1731,13 +1732,14 @@ def _persist(
         return
     try:
         callback(account_num, email, credentials)
-    except Exception:
+    except Exception as e:
         _logger.warning(
-            "Refreshed OAuth token for account %s (%s) but failed to persist it. "
+            "Refreshed OAuth token for account %s (%s) but failed to persist it: %s. "
             "The refresh token on disk may now be stale; if the next refresh fails "
             "with invalid_grant, re-run `cswap --add-account` after logging in.",
             account_num,
             email,
+            filesystem_error_repr(e),
         )
         # stderr, not stdout: this runs inside ``cswap list --json`` and the
         # other ``--json`` commands, whose stdout is one machine-readable object.

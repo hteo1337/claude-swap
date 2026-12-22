@@ -8031,3 +8031,22 @@ class TestHeaderProbeReadings:
         })
         assert outcome is TickOutcome.SWITCHED
         assert h.active_number() == 3
+
+
+def test_unexpected_error_events_keep_filesystem_type_and_text(harness, temp_home):
+    import errno
+
+    failure = PermissionError(errno.EACCES, "Permission denied", str(temp_home / "state"))
+    expected = f"PermissionError: {failure}"
+    with patch.object(harness.engine, "_tick_inner", side_effect=failure):
+        assert harness.engine.tick() is TickOutcome.ERROR
+    assert [event.message for event in harness.events if isinstance(event, ErrorEvent)] == [expected]
+
+    def fail_and_stop():
+        harness.engine.stop()
+        raise failure
+
+    harness.events.clear()
+    with patch.object(harness.engine, "tick", side_effect=fail_and_stop):
+        harness.engine.run_loop()
+    assert [event.message for event in harness.events if isinstance(event, ErrorEvent)] == [expected]

@@ -139,8 +139,8 @@ def get_password(
         raise KeychainTimeout(
             f"security find-generic-password timed out after {limit}s"
         ) from None
-    except UnicodeDecodeError:
-        raise KeychainError("security find-generic-password returned invalid text") from None
+    except UnicodeDecodeError as e:
+        raise UnicodeDecodeError(e.encoding, b"", e.start, e.end, e.reason) from None
     if result.returncode == 0:
         # `-w` prints the value followed by one newline; strip exactly that so
         # values with meaningful leading/trailing whitespace survive intact.
@@ -201,8 +201,8 @@ def set_password(service: str, account: str, password: str) -> None:
         raise KeychainTimeout(
             f"security add-generic-password timed out after {_TIMEOUT}s"
         ) from None
-    except UnicodeDecodeError:
-        raise KeychainError("security add-generic-password returned invalid text") from None
+    except UnicodeDecodeError as e:
+        raise UnicodeDecodeError(e.encoding, b"", e.start, e.end, e.reason) from None
     if result.returncode != 0:
         raise KeychainError(
             f"security add-generic-password failed (rc={result.returncode})"
@@ -226,8 +226,8 @@ def delete_password(service: str, account: str) -> None:
         raise KeychainTimeout(
             f"security delete-generic-password timed out after {_TIMEOUT}s"
         ) from None
-    except UnicodeDecodeError:
-        raise KeychainError("security delete-generic-password returned invalid text") from None
+    except UnicodeDecodeError as e:
+        raise UnicodeDecodeError(e.encoding, b"", e.start, e.end, e.reason) from None
     if result.returncode in (0, _NOT_FOUND_RC):
         return
     raise KeychainError(

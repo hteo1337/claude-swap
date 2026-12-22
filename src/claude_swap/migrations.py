@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 from claude_swap import macos_keychain
-from claude_swap.exceptions import MigrationIncomplete
+from claude_swap.exceptions import MigrationIncomplete, is_filesystem_error
 from claude_swap.fsutil import atomic_write_text
 from claude_swap.locking import FileLock
 from claude_swap.models import Platform, get_timestamp
@@ -280,7 +280,7 @@ def migrate_macos_keyring_to_security(switcher: "ClaudeAccountSwitcher") -> bool
             else:
                 readback = switcher._kc_read_backup(account_num, email)
         except Exception as e:  # noqa: BLE001
-            detail = str(e) if isinstance(e, (OSError, MigrationIncomplete)) else type(e).__name__
+            detail = str(e) if is_filesystem_error(e) or isinstance(e, MigrationIncomplete) else type(e).__name__
             switcher._logger.warning(
                 f"macos_keyring_to_security: write/read-back for {canonical} failed: {detail}"
             )
@@ -366,7 +366,7 @@ def run_migrations(switcher: "ClaudeAccountSwitcher") -> None:
         try:
             completed = fn(switcher)
         except Exception as e:  # noqa: BLE001 - migrations must never brick the tool
-            detail = str(e) if isinstance(e, (OSError, MigrationIncomplete)) else type(e).__name__
+            detail = str(e) if is_filesystem_error(e) or isinstance(e, MigrationIncomplete) else type(e).__name__
             switcher._logger.warning(
                 f"Migration {migration_id} did not complete (will retry): {detail}"
             )
