@@ -1000,9 +1000,8 @@ class AutoSwitchEngine:
             self._emit(ErrorEvent(message=str(e), transient=True))
             return TickOutcome.ERROR
         except Exception as e:  # pragma: no cover - safety net
-            self._emit(
-                ErrorEvent(message=f"{type(e).__name__}: {e}", transient=True)
-            )
+            message = str(e) if isinstance(e, OSError) else type(e).__name__
+            self._emit(ErrorEvent(message=message, transient=True))
             return TickOutcome.ERROR
 
     def _resolve_thresholds(
@@ -3047,9 +3046,8 @@ class AutoSwitchEngine:
             try:
                 outcome = self.tick()
             except Exception as e:  # pragma: no cover - tick() already guards
-                self._emit(
-                    ErrorEvent(message=f"{type(e).__name__}: {e}", transient=True)
-                )
+                message = str(e) if isinstance(e, OSError) else type(e).__name__
+                self._emit(ErrorEvent(message=message, transient=True))
                 outcome = TickOutcome.ERROR
             delay = self._next_delay(outcome)
             if delay > self.settings.interval_seconds * 1.5:

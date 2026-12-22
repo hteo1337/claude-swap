@@ -135,10 +135,12 @@ def get_password(
             text=True,
             timeout=limit,
         )
-    except subprocess.TimeoutExpired as e:
+    except subprocess.TimeoutExpired:
         raise KeychainTimeout(
             f"security find-generic-password timed out after {limit}s"
-        ) from e
+        ) from None
+    except UnicodeDecodeError:
+        raise KeychainError("security find-generic-password returned invalid text") from None
     if result.returncode == 0:
         # `-w` prints the value followed by one newline; strip exactly that so
         # values with meaningful leading/trailing whitespace survive intact.
@@ -146,8 +148,7 @@ def get_password(
     if result.returncode == _NOT_FOUND_RC:
         return None
     raise KeychainError(
-        f"security find-generic-password failed (rc={result.returncode}): "
-        f"{result.stderr.strip()}"
+        f"security find-generic-password failed (rc={result.returncode})"
     )
 
 
@@ -200,6 +201,8 @@ def set_password(service: str, account: str, password: str) -> None:
         raise KeychainTimeout(
             f"security add-generic-password timed out after {_TIMEOUT}s"
         ) from None
+    except UnicodeDecodeError:
+        raise KeychainError("security add-generic-password returned invalid text") from None
     if result.returncode != 0:
         raise KeychainError(
             f"security add-generic-password failed (rc={result.returncode})"
@@ -219,13 +222,14 @@ def delete_password(service: str, account: str) -> None:
             text=True,
             timeout=_TIMEOUT,
         )
-    except subprocess.TimeoutExpired as e:
+    except subprocess.TimeoutExpired:
         raise KeychainTimeout(
             f"security delete-generic-password timed out after {_TIMEOUT}s"
-        ) from e
+        ) from None
+    except UnicodeDecodeError:
+        raise KeychainError("security delete-generic-password returned invalid text") from None
     if result.returncode in (0, _NOT_FOUND_RC):
         return
     raise KeychainError(
-        f"security delete-generic-password failed (rc={result.returncode}): "
-        f"{result.stderr.strip()}"
+        f"security delete-generic-password failed (rc={result.returncode})"
     )

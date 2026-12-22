@@ -280,8 +280,9 @@ def migrate_macos_keyring_to_security(switcher: "ClaudeAccountSwitcher") -> bool
             else:
                 readback = switcher._kc_read_backup(account_num, email)
         except Exception as e:  # noqa: BLE001
+            detail = str(e) if isinstance(e, (OSError, MigrationIncomplete)) else type(e).__name__
             switcher._logger.warning(
-                f"macos_keyring_to_security: write/read-back for {canonical} failed: {e}"
+                f"macos_keyring_to_security: write/read-back for {canonical} failed: {detail}"
             )
             # A partial/garbage security item must not shadow the still-intact
             # legacy entry. Drop it; the retry rewrites it.
@@ -365,8 +366,9 @@ def run_migrations(switcher: "ClaudeAccountSwitcher") -> None:
         try:
             completed = fn(switcher)
         except Exception as e:  # noqa: BLE001 - migrations must never brick the tool
+            detail = str(e) if isinstance(e, (OSError, MigrationIncomplete)) else type(e).__name__
             switcher._logger.warning(
-                f"Migration {migration_id} did not complete (will retry): {e}"
+                f"Migration {migration_id} did not complete (will retry): {detail}"
             )
             continue
         if completed:

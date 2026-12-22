@@ -1476,3 +1476,17 @@ def test_oversized_active_write_uses_private_file_without_secret_in_argv(
         ["/usr/bin/security", "-i"],
         ["/usr/bin/security", "-i"],
     ]
+
+
+def test_keychain_command_errors_omit_subprocess_output(monkeypatch):
+    def fail_command(*args, **kwargs):
+        return subprocess.CompletedProcess(args, 1, "synthetic stdout", "synthetic stderr")
+
+    monkeypatch.setattr(macos_keychain.spawn, "run", fail_command)
+    for operation, command in (
+        (macos_keychain.get_password, "find-generic-password"),
+        (macos_keychain.delete_password, "delete-generic-password"),
+    ):
+        with pytest.raises(macos_keychain.KeychainError) as error:
+            operation("fixture-service", "fixture-account")
+        assert str(error.value) == f"security {command} failed (rc=1)"

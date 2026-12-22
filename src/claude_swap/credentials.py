@@ -813,7 +813,8 @@ class CredentialStore:
             try:
                 text = cred_file.read_text(encoding="utf-8")
             except Exception as e:
-                self._host._logger.error(f"Failed to read credentials file: {e}")
+                detail = str(e) if isinstance(e, OSError) else type(e).__name__
+                self._host._logger.error(f"Failed to read credentials file {cred_file}: {detail}")
                 # `keychain_unavailable` is NOT False here. Keychain denied AND
                 # the fallback file unreadable is the most unreadable state
                 # there is; hardcoding False made it render as "no credentials"
@@ -903,7 +904,8 @@ class CredentialStore:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except Exception as e:
-            self._host._logger.warning(f"Failed to read global config: {e}")
+            detail = str(e) if isinstance(e, (OSError, json.JSONDecodeError)) else type(e).__name__
+            self._host._logger.warning(f"Failed to read global config {path}: {detail}")
             return None
         return data if isinstance(data, dict) else None
 
@@ -1133,7 +1135,8 @@ class CredentialStore:
             try:
                 self._update_global_config(_drop)
             except Exception as e:
-                self._host._logger.warning(f"Failed to clear primaryApiKey: {e}")
+                detail = str(e) if isinstance(e, (OSError, CredentialWriteError)) else type(e).__name__
+                self._host._logger.warning(f"Failed to clear primaryApiKey: {detail}")
 
     def _clear_oauth_credential(self) -> None:
         """Clear the active OAuth credential — Keychain item and plaintext file.
@@ -1534,11 +1537,11 @@ class CredentialStore:
                     # of silently discarding it to empty bytes, which would let a
                     # corrupt .enc shadow a valid Keychain copy.
                     decoded = base64.b64decode(encoded, validate=True).decode("utf-8")
-                except Exception as e:
+                except Exception:
                     # Corrupt/garbled .enc → on macOS fall through to the Keychain
                     # copy (documented recovery) — content-level, not a read
                     # failure, so this does NOT mark `failed`.
-                    self._host._logger.warning(f"Failed to read credentials file: {e}")
+                    self._host._logger.warning(f"Failed to decode credentials file {enc_file}")
                 else:
                     if decoded:
                         return decoded
@@ -1862,7 +1865,7 @@ class CredentialStore:
             self._atomic_b64_write(prev_file, current)
             if self._use_keychain():
                 self._kc_delete_backup_prev(account_num, email)
-        except Exception as e:
+        except Exception:
             self._host._logger.warning(
                 f"Failed to retain previous credential generation for "
                 f"account {account_num}"
@@ -1882,7 +1885,8 @@ class CredentialStore:
                 if decoded:
                     return decoded
             except Exception as e:
-                self._host._logger.warning(f"Failed to read .prev file: {e}")
+                detail = str(e) if isinstance(e, OSError) else type(e).__name__
+                self._host._logger.warning(f"Failed to read .prev file {prev_file}: {detail}")
         if self._host.platform == Platform.MACOS:
             try:
                 return self._kc_call(
@@ -1967,7 +1971,7 @@ class CredentialStore:
         try:
             entries = json.loads(raw.decode("utf-8")).get("entries")
         except Exception as e:
-            self._host._logger.warning(f"Failed to read unclaimed manifest: {e}")
+            self._host._logger.warning(f"Failed to parse unclaimed manifest {path}: {type(e).__name__}")
             return {}, "corrupt"
         if not isinstance(entries, dict):
             # Parseable, but structurally not a manifest: ``entries`` missing
@@ -2181,7 +2185,7 @@ class CredentialStore:
             return base64.b64decode(encoded, validate=True).decode("utf-8"), False
         except Exception as e:
             self._host._logger.warning(
-                f"Failed to decode unclaimed credential {entry_id}: {e}"
+                f"Failed to decode unclaimed credential {entry_id}: {type(e).__name__}"
             )
             return "", False
 

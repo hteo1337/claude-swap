@@ -362,14 +362,14 @@ def import_accounts(
     if source == "-":
         try:
             text = sys.stdin.read()
-        except UnicodeDecodeError as e:
+        except UnicodeDecodeError:
             # ``cswap --export - | gpg -c > backup.gpg`` is a documented
             # recipe, so the bytes on stdin are quite possibly that backup
             # piped straight back in without being decrypted first.
             raise TransferError(
                 "piped input is not UTF-8 text — decrypt an encrypted backup "
                 "first (e.g. gpg -d backup.gpg | cswap --import -)"
-            ) from e
+            ) from None
     else:
         in_path = Path(source).expanduser()
         if not in_path.exists():
@@ -384,11 +384,11 @@ def import_accounts(
             )
         try:
             text = in_path.read_text(encoding="utf-8")
-        except UnicodeDecodeError as e:
+        except UnicodeDecodeError:
             raise TransferError(
                 f"{in_path} is not UTF-8 text — if it is an encrypted backup, "
                 "decrypt it first (e.g. gpg -d backup.gpg | cswap --import -)"
-            ) from e
+            ) from None
         except OSError as e:
             raise TransferError(f"could not read {in_path}: {e}") from e
 

@@ -761,10 +761,11 @@ class ClaudeAccountSwitcher:
         except (json.JSONDecodeError, UnicodeDecodeError) as e:
             self._logger.warning(f"Invalid JSON in {path}")
             if strict:
+                detail = str(e) if isinstance(e, json.JSONDecodeError) else "invalid UTF-8"
                 raise ConfigError(
-                    f"{path} exists but could not be parsed ({e}). Repair or "
+                    f"{path} exists but could not be parsed ({detail}). Repair or "
                     "move it, then retry — refusing to overwrite it unread."
-                ) from e
+                ) from None
             return None
         except OSError as e:
             self._logger.warning(f"Could not read {path}: {e}")
@@ -1853,8 +1854,9 @@ class ClaudeAccountSwitcher:
                         self._delete_config_backup(num, email)
             except Exception as e:
                 failures += 1
+                detail = str(e) if isinstance(e, OSError) else type(e).__name__
                 self._logger.error(
-                    f"Rollback {kind} restore failed for slot {num}: {e}"
+                    f"Rollback {kind} restore failed for slot {num}: {detail}"
                 )
         if email_a != email_b:
             # Drop half-written copies under the new keys; the records still
@@ -8695,7 +8697,7 @@ class ClaudeAccountSwitcher:
         try:
             live = self._read_credentials()
         except Exception as e:
-            self._logger.debug(f"Pre-lock live credential read failed: {e!r}")
+            self._logger.debug("Pre-lock live credential read failed: %s", type(e).__name__)
             return result
         result["live"] = live
         if not live:
@@ -9860,8 +9862,9 @@ class ClaudeAccountSwitcher:
                     # shows it an empty file (#419).
                     atomic_write_text(config_path, rollback_config_text)
                 except Exception as e:
+                    detail = str(e) if isinstance(e, OSError) else type(e).__name__
                     self._logger.error(
-                        f"Failed to rollback config: {e}"
+                        f"Failed to rollback config: {detail}"
                     )
             if creds_written and rollback_creds is not None:
                 try:

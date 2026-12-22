@@ -13,12 +13,12 @@ import tarfile
 import tempfile
 import xml.etree.ElementTree as ET
 
-RUNNING_PIN = "894e49a0180b16cc6a9f924e74349a2796996a69"
+RUNNING_PIN = "22ecae0d6cac95754621ca71c122aa37bda88a1f"
 FORK = Path(__file__).resolve().parents[1]
 OBSERVATIONS = "test_release_parity.py"
 
 
-def run_source(source: Path, work: Path, *, baseline: bool) -> dict:
+def run_source(source: Path, work: Path) -> dict:
     output = work / "observations"
     output.mkdir(parents=True)
     env = {
@@ -28,10 +28,6 @@ def run_source(source: Path, work: Path, *, baseline: bool) -> dict:
         "CSWAP_PARITY_OUTPUT": str(output),
     }
     env.pop("GITHUB_ACTIONS", None)
-    if baseline:
-        env["CSWAP_PARITY_BASELINE"] = "1"
-    else:
-        env.pop("CSWAP_PARITY_BASELINE", None)
     subprocess.run(
         [sys.executable, "-m", "pytest", "-n", "0", "-q", "--tb=no",
          "--basetemp", str(work / "pytest"), f"tests/{OBSERVATIONS}"],
@@ -82,8 +78,8 @@ def main() -> None:
             bundle.extractall(baseline, filter="data")
         (baseline / "tests" / OBSERVATIONS).write_bytes((FORK / "tests" / OBSERVATIONS).read_bytes())
 
-        old = run_source(baseline, root / "old-tests", baseline=True)
-        new = run_source(FORK, root / "new-tests", baseline=False)
+        old = run_source(baseline, root / "old-tests")
+        new = run_source(FORK, root / "new-tests")
         if not old or old.keys() != new.keys():
             raise SystemExit("Baseline and candidate observations differ in coverage")
         allowed = json.loads((FORK / "tests/release_parity_differences.json").read_text(encoding="utf-8"))
