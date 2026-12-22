@@ -1509,6 +1509,7 @@ def test_keychain_decode_failure_keeps_backend_usable(macos_switcher, monkeypatc
         with pytest.raises(UnicodeDecodeError) as error:
             store._kc_call(operation, *args)
         assert error.value.object == b""
+        assert error.value.__context__ is None
         assert error.value.__suppress_context__
         assert store._use_keychain()
         assert not store._keychain_op_failed

@@ -19,6 +19,7 @@ from claude_swap.exceptions import (
     ConfigError,
     CredentialReadError,
     TransferError,
+    exception_text,
 )
 from claude_swap.fsutil import atomic_write_text, read_text_with_retry
 from claude_swap.json_output import SCHEMA_VERSION as JSON_SCHEMA_VERSION
@@ -777,7 +778,7 @@ def import_usage(
         try:
             usage = usage_from_json(row.get("usage"))
         except ValueError as exc:
-            raise TransferError(f"usage for {email}: {exc}")
+            raise TransferError(f"usage for {email}: {exception_text(exc)}") from None
         num = switcher._find_account_slot(local_data, email, org_uuid)
         if num is None:
             skipped += 1

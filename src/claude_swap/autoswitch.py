@@ -53,7 +53,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from claude_swap import oauth, poll_policy
-from claude_swap.exceptions import ClaudeSwitchError, is_filesystem_error
+from claude_swap.exceptions import ClaudeSwitchError, exception_text
 from claude_swap.json_output import SCHEMA_VERSION, USAGE_TOKEN_EXPIRED
 from claude_swap.lines import BindingWindow, binding_window, line_room, window_line
 from claude_swap.locking import FileLock
@@ -1000,7 +1000,7 @@ class AutoSwitchEngine:
             self._emit(ErrorEvent(message=str(e), transient=True))
             return TickOutcome.ERROR
         except Exception as e:  # pragma: no cover - safety net
-            message = f"{type(e).__name__}: {e}" if is_filesystem_error(e) else type(e).__name__
+            message = exception_text(e, include_type=True)
             self._emit(ErrorEvent(message=message, transient=True))
             return TickOutcome.ERROR
 
@@ -3046,7 +3046,7 @@ class AutoSwitchEngine:
             try:
                 outcome = self.tick()
             except Exception as e:  # pragma: no cover - tick() already guards
-                message = f"{type(e).__name__}: {e}" if is_filesystem_error(e) else type(e).__name__
+                message = exception_text(e, include_type=True)
                 self._emit(ErrorEvent(message=message, transient=True))
                 outcome = TickOutcome.ERROR
             delay = self._next_delay(outcome)

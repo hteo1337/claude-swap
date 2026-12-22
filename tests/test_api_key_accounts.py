@@ -1204,25 +1204,3 @@ def test_credential_write_error_envelope_omits_storage_details(temp_home, monkey
         store._write_oauth_credentials('{"claudeAiOauth": {}}')
 
     assert error_envelope(raised.value)["error"]["message"] == "Failed to write credentials: ValueError"
-
-
-def test_credential_write_diagnostics_keep_filesystem_details(temp_home, monkeypatch):
-    import errno
-    from urllib.error import URLError
-
-    store = _linux_switcher()._store
-    path = temp_home / ".credentials.json"
-    failure = PermissionError(errno.EACCES, "Permission denied", str(path))
-
-    def fail_write(_credential):
-        raise failure
-
-    monkeypatch.setattr(store, "_write_active_credentials_file", fail_write)
-    with pytest.raises(CredentialWriteError) as local:
-        store._write_oauth_credentials('{"claudeAiOauth": {}}')
-    assert str(local.value) == f"Failed to write credentials: {failure}"
-
-    failure = URLError("synthetic provider body")
-    with pytest.raises(CredentialWriteError) as provider:
-        store._write_oauth_credentials('{"claudeAiOauth": {}}')
-    assert str(provider.value) == "Failed to write credentials: URLError"

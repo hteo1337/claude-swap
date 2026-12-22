@@ -12912,6 +12912,31 @@ class TestConsumeGate:
         )
         assert result.error == "stash-unreadable"
 
+    def test_unreadable_stash_log_keeps_recovery_advice(
+        self, temp_home, sample_sequence_data, caplog
+    ):
+        import logging
+
+        s = self._switcher(sample_sequence_data)
+        s._write_account_credentials("1", "test@example.com", self._OLD)
+        self._stash_successor_of(s, self._NEW, self._OLD)
+        with (
+            patch.object(s._store, "_read_stash_manifest_ex", return_value=({}, "unreadable")),
+            patch("claude_swap.oauth.try_refresh_oauth_credentials") as refresh,
+            caplog.at_level(logging.INFO, logger="claude-swap"),
+        ):
+            result = s.consume_backup_grant("1", "test@example.com", self._OLD)
+
+        refresh.assert_not_called()
+        assert result.error == "stash-unreadable"
+        advice = (
+            "the unclaimed manifest is unreadable and stashed entry files exist; "
+            "deferring account 1's adoption rather than POSTing a generation a stashed "
+            "successor may already have superseded (`cswap unclaimed` lists them, "
+            "`--purge` drops one)"
+        )
+        assert advice in caplog.text
+
     def test_a_stash_write_refuses_an_unreadable_manifest(
         self, temp_home: Path, sample_sequence_data: dict, monkeypatch
     ):
@@ -16677,3 +16702,37 @@ def test_live_credential_read_debug_omits_exception_details(temp_home, caplog, e
     assert "live credential read failed: ValueError" in caplog.text
     assert secret not in caplog.text
     assert "Traceback" not in caplog.text
+
+
+def test_direct_activation_rollback_logs_credential_write_diagnosis(temp_home, monkeypatch, caplog):
+    import errno
+
+    switcher = ClaudeAccountSwitcher()
+    switcher.platform = Platform.LINUX
+    switcher._setup_directories()
+    email = "target@example.com"
+    live_path = temp_home / "live-fixture.json"
+    failure = PermissionError(errno.EACCES, "Permission denied", str(live_path))
+    switcher._write_account_credentials("1", email, '{"claudeAiOauth": {"accessToken": "target"}}')
+    switcher._write_account_config("1", email, json.dumps({"oauthAccount": {"emailAddress": email}}))
+    switcher._write_json(switcher.sequence_file, {
+        "sequence": [1], "accounts": {"1": {"email": email}}, "activeAccountNumber": None,
+    })
+    switcher._write_credentials('{"claudeAiOauth": {"accessToken": "original"}}')
+    original_write = switcher._write_json
+
+    def fail_rollback(_credential):
+        raise failure
+
+    def fail_commit(path, data):
+        if path == switcher.sequence_file:
+            monkeypatch.setattr(switcher._store, "_write_active_credentials_file", fail_rollback)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return original_write(path, data)
+
+    monkeypatch.setattr(switcher, "_write_json", fail_commit)
+    with pytest.raises(OSError) as commit:
+        switcher._perform_switch("1", emit_output=False)
+
+    assert commit.value.errno == errno.ENOSPC
+    assert f"Failed to rollback credentials: Failed to write credentials: {failure}" in caplog.messages

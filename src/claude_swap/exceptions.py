@@ -1,19 +1,23 @@
 """Custom exceptions for Claude Switch."""
 
 
+import binascii
+import json
+import ssl
 from urllib.error import URLError
 
 
-def is_filesystem_error(error: Exception) -> bool:
-    """Identify OSError diagnostics that can retain their local path and errno."""
-    return isinstance(error, OSError) and not isinstance(error, URLError)
+def exception_text(error: Exception, *, include_type: bool = False) -> str:
+    """Return display text for exceptions with safe messages."""
+    from claude_swap.macos_keychain import KeychainError
 
-
-def filesystem_error_repr(error: Exception) -> str:
-    """Preserve repr-style filesystem diagnostics, including attached paths."""
-    if not is_filesystem_error(error):
-        return type(error).__name__
-    return str(error) if error.filename is not None else repr(error)
+    name = type(error).__name__
+    if (
+        isinstance(error, (ClaudeSwitchError, KeychainError, json.JSONDecodeError, binascii.Error))
+        or isinstance(error, OSError) and not isinstance(error, (URLError, ssl.SSLError))
+    ):
+        return f"{name}: {error}" if include_type else str(error)
+    return name
 
 
 class ClaudeSwitchError(Exception):

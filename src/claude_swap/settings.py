@@ -36,7 +36,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from claude_swap.exceptions import ConfigError
+from claude_swap.exceptions import ConfigError, exception_text
 from claude_swap.fsutil import atomic_write_text, publish_target
 
 SETTINGS_SCHEMA_VERSION = 1
@@ -671,7 +671,7 @@ def apply_disable_account_dialog(claude_settings: Path, disable: bool) -> bool:
         text = json.dumps(raw, indent=2, ensure_ascii=False) + "\n"
         atomic_write_text(claude_settings, text, mode=mode)
     except (OSError, UnicodeEncodeError) as e:
-        raise ConfigError(f"could not write {claude_settings}: {e}") from e
+        raise ConfigError(f"could not write {claude_settings}: {exception_text(e)}") from None
     return True
 
 
@@ -919,7 +919,7 @@ def _read_raw_for_write(
     except FileNotFoundError:
         return {}
     except (OSError, UnicodeDecodeError) as e:
-        raise ConfigError(f"could not read {path}: {e}") from e
+        raise ConfigError(f"could not read {path}: {exception_text(e)}") from None
     try:
         raw = json.loads(text.strip() or "{}")  # a touched, empty file is {}
     except json.JSONDecodeError as e:
