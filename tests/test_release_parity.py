@@ -1,6 +1,5 @@
 """Parity of account labels with the running claude-swap revision."""
 
-import os
 import sys
 from dataclasses import replace
 from types import SimpleNamespace
@@ -370,12 +369,9 @@ def test_model_set_rejects_invalid_value_parity(request, tmp_path, model_config,
 
     code, stdout, stderr = model_config("set", "autoswitch.model", value)
     current = json.loads(settings.read_text())["autoswitch"]["model"]
-    if os.environ.get("CSWAP_PARITY_BASELINE"):
-        assert code == 0 and value in stdout and current == value
-    else:
-        assert code == 1 and not stdout
-        assert value not in stderr and "expects a model name" in stderr
-        assert settings.read_bytes() == before and current == "Sonnet"
+    assert code == 1 and not stdout
+    assert value not in stderr and "expects a model name" in stderr
+    assert settings.read_bytes() == before and current == "Sonnet"
     _observe(request, {"status": code, "stdout": stdout, "stderr": stderr, "stored": current})
 
 
@@ -406,7 +402,7 @@ def test_stored_model_display_parity(request, tmp_path, model_config, value, ove
     observed = {"get_text": get_text[1].strip(), "get_json": json.loads(get_json[1]),
                 "list_text": listing, "list_json": row}
     expected = value if (
-        os.environ.get("CSWAP_PARITY_BASELINE") or value in {"Opus", "Fable, Claude Opus 4.7"}
+        value in {"Opus", "Fable, Claude Opus 4.7"}
     ) else "<redacted>"
     assert observed["get_text"] == observed["list_text"] == expected
     assert row == {"key": "autoswitch.model", "value": expected, "isSet": True}
@@ -431,7 +427,7 @@ def test_unset_reveals_base_model_parity(request, tmp_path, model_config, value)
     overlay.write_text(json.dumps({"autoswitch": {"model": "Sonnet"}}), encoding="utf-8")
 
     code, stdout, stderr = model_config("unset", "autoswitch.model")
-    expected = value if os.environ.get("CSWAP_PARITY_BASELINE") or value == "Opus" else "<redacted>"
+    expected = value if value == "Opus" else "<redacted>"
     assert code == 0 and not stderr
     assert stdout.strip() == f"autoswitch.model unset (now {expected}, from settings.json)"
     assert "autoswitch" not in json.loads(overlay.read_text())
@@ -457,13 +453,9 @@ def test_fleet_update_policy(request, temp_home, tmp_path, monkeypatch, fixture_
 
     result = fixture_cli(command)
     network.assert_not_called()
-    if os.environ.get("CSWAP_PARITY_BASELINE"):
-        assert result[0] == 9
-        subprocess_run.assert_called_once_with(["uv", "tool", "upgrade", "claude-swap"], check=False)
-    else:
-        assert result[0] == 1 and "managed by QuotaSwap" in result[2]
-        get_method.assert_not_called()
-        subprocess_run.assert_not_called()
+    assert result[0] == 1 and "managed by QuotaSwap" in result[2]
+    get_method.assert_not_called()
+    subprocess_run.assert_not_called()
     _observe(request, {"result": result, "installer_calls": subprocess_run.call_count})
 
 
@@ -595,8 +587,7 @@ def test_update_provenance_and_duplicate_settings_parity(request, tmp_path, monk
         "duplicate_opt_in": load_update_settings(tmp_path).check,
         "verified_registry": update_check._install_origin()[0],
     }
-    if not os.environ.get("CSWAP_PARITY_BASELINE"):
-        assert observed == {"duplicate_opt_in": False, "verified_registry": False}
+    assert observed == {"duplicate_opt_in": False, "verified_registry": False}
     _observe(request, observed)
 
 
@@ -611,10 +602,7 @@ def test_passive_update_policy_parity(request, temp_home, tmp_path, monkeypatch,
     monkeypatch.setattr(update_check, "check_for_update", check)
     result = fixture_cli("list", switcher=Mock(backup_dir=tmp_path))
     assert result[0] == 0
-    if os.environ.get("CSWAP_PARITY_BASELINE"):
-        check.assert_called_once()
-    else:
-        check.assert_not_called()
+    check.assert_not_called()
     _observe(request, {"result": result, "lookup_calls": check.call_count})
 
 
@@ -669,10 +657,9 @@ def test_model_input_at_command_boundary_parity(
 
     text_result, json_result, payload = read_outputs()
 
-    baseline = bool(os.environ.get("CSWAP_PARITY_BASELINE"))
     assert text_result[0] == json_result[0]
     shown = json.dumps(payload)
-    if not valid and not baseline:
+    if not valid:
         assert all(marker not in part for part in (*text_result[1:], *json_result[1:]))
         if source == "option":
             assert text_result[0] == 2 and "--model" in text_result[2]
@@ -692,7 +679,7 @@ def test_model_input_at_command_boundary_parity(
         else:
             assert any(event["event"] == "config-warning" for event in payload)
     assert {path.name: path.read_bytes() for path in switcher.backup_dir.glob("settings*.json")} == before
-    if not valid and not baseline and source != "option":
+    if not valid and source != "option":
         for name in before:
             (switcher.backup_dir / name).unlink()
         no_model_text, no_model_json, no_model_payload = read_outputs()

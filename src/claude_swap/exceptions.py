@@ -1,6 +1,25 @@
 """Custom exceptions for Claude Switch."""
 
 
+import binascii
+import json
+import ssl
+from urllib.error import URLError
+
+
+def exception_text(error: Exception, *, include_type: bool = False) -> str:
+    """Return display text for exceptions with safe messages."""
+    from claude_swap.macos_keychain import KeychainError
+
+    name = type(error).__name__
+    if (
+        isinstance(error, (ClaudeSwitchError, KeychainError, json.JSONDecodeError, binascii.Error))
+        or isinstance(error, OSError) and not isinstance(error, (URLError, ssl.SSLError))
+    ):
+        return f"{name}: {error}" if include_type else str(error)
+    return name
+
+
 class ClaudeSwitchError(Exception):
     """Base exception for Claude Switch errors."""
 

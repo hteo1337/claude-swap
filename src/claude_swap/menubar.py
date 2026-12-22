@@ -576,7 +576,15 @@ def parse_switch_history(log_text: str, limit: int = SWITCH_HISTORY_LIMIT) -> li
         m = _SWITCH_LOG_RE.search(line)
         if not m:
             continue
-        stamp = line.split(" - ", 1)[0].strip()[:16]  # "YYYY-MM-DD HH:MM"
+        prefix = line.split(" - ", 1)[0].strip()
+        match = re.match(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}(?=:|$)", prefix)
+        if not match:
+            continue
+        stamp = match.group()
+        try:
+            datetime.strptime(stamp, "%Y-%m-%d %H:%M")
+        except ValueError:
+            continue
         out.append(f"{m.group(1)} → {m.group(2)}   {stamp}")
     return out[-limit:][::-1]
 

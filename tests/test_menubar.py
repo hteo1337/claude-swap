@@ -1040,3 +1040,14 @@ def test_format_title_attention_prefix():
     assert menubar.format_title(None, None, settings, attention=True) == "⚠ ⇄"
     assert menubar.format_title("loc@papaya.asia", _USAGE, settings, attention=True).startswith("⚠ ⇄ ")
     assert not menubar.format_title("loc@papaya.asia", _USAGE, settings).startswith("⚠")
+
+
+def test_parse_switch_history_requires_valid_minute_prefix():
+    log = (
+        "2024-02-29 03:04:05,006 - INFO - Switched from account 1 to 1000000000\n"
+        "fixture-marker - INFO - Switched from account 2 to 3\n"
+        "2026-02-29 03:04:05,006 - INFO - Switched from account 3 to 4\n"
+        "2026-01-02 24:00:05,006 - INFO - Switched from account 4 to 5\n"
+        "2026-01-02 03:044 - INFO - Switched from account 5 to 6\n"
+    )
+    assert menubar.parse_switch_history(log) == ["1 → 1000000000   2024-02-29 03:04"]

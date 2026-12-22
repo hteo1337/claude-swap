@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 from claude_swap import macos_keychain
-from claude_swap.exceptions import MigrationIncomplete
+from claude_swap.exceptions import MigrationIncomplete, exception_text
 from claude_swap.fsutil import atomic_write_text
 from claude_swap.locking import FileLock
 from claude_swap.models import Platform, get_timestamp
@@ -281,7 +281,7 @@ def migrate_macos_keyring_to_security(switcher: "ClaudeAccountSwitcher") -> bool
                 readback = switcher._kc_read_backup(account_num, email)
         except Exception as e:  # noqa: BLE001
             switcher._logger.warning(
-                f"macos_keyring_to_security: write/read-back for {canonical} failed: {e}"
+                f"macos_keyring_to_security: write/read-back for {canonical} failed: {exception_text(e)}"
             )
             # A partial/garbage security item must not shadow the still-intact
             # legacy entry. Drop it; the retry rewrites it.
@@ -366,7 +366,7 @@ def run_migrations(switcher: "ClaudeAccountSwitcher") -> None:
             completed = fn(switcher)
         except Exception as e:  # noqa: BLE001 - migrations must never brick the tool
             switcher._logger.warning(
-                f"Migration {migration_id} did not complete (will retry): {e}"
+                f"Migration {migration_id} did not complete (will retry): {exception_text(e)}"
             )
             continue
         if completed:

@@ -128,6 +128,7 @@ def get_password(
     (see :func:`claude_swap.migrations.migrate_macos_keyring_to_security`).
     """
     limit = _TIMEOUT if timeout is None else timeout
+    decode_error = None
     try:
         result = spawn.run(
             [_SECURITY, "find-generic-password", "-a", account, "-w", "-s", service],
@@ -135,10 +136,14 @@ def get_password(
             text=True,
             timeout=limit,
         )
-    except subprocess.TimeoutExpired as e:
+    except subprocess.TimeoutExpired:
         raise KeychainTimeout(
             f"security find-generic-password timed out after {limit}s"
-        ) from e
+        ) from None
+    except UnicodeDecodeError as e:
+        decode_error = UnicodeDecodeError(e.encoding, b"", e.start, e.end, e.reason)
+    if decode_error is not None:
+        raise decode_error from None
     if result.returncode == 0:
         # `-w` prints the value followed by one newline; strip exactly that so
         # values with meaningful leading/trailing whitespace survive intact.
@@ -146,8 +151,7 @@ def get_password(
     if result.returncode == _NOT_FOUND_RC:
         return None
     raise KeychainError(
-        f"security find-generic-password failed (rc={result.returncode}): "
-        f"{result.stderr.strip()}"
+        f"security find-generic-password failed (rc={result.returncode})"
     )
 
 
@@ -188,6 +192,7 @@ def set_password(service: str, account: str, password: str) -> None:
     )
     if len(command.encode("utf-8")) > SECURITY_STDIN_LINE_LIMIT:
         raise KeychainPayloadTooLarge("security add-generic-password exceeds the stdin line limit")
+    decode_error = None
     try:
         result = spawn.run(
             [_SECURITY, "-i"],
@@ -200,6 +205,10 @@ def set_password(service: str, account: str, password: str) -> None:
         raise KeychainTimeout(
             f"security add-generic-password timed out after {_TIMEOUT}s"
         ) from None
+    except UnicodeDecodeError as e:
+        decode_error = UnicodeDecodeError(e.encoding, b"", e.start, e.end, e.reason)
+    if decode_error is not None:
+        raise decode_error from None
     if result.returncode != 0:
         raise KeychainError(
             f"security add-generic-password failed (rc={result.returncode})"
@@ -212,6 +221,7 @@ def delete_password(service: str, account: str) -> None:
     Raises :class:`KeychainError` on any other non-zero exit and
     :class:`KeychainTimeout` on a timeout.
     """
+    decode_error = None
     try:
         result = spawn.run(
             [_SECURITY, "delete-generic-password", "-a", account, "-s", service],
@@ -219,13 +229,16 @@ def delete_password(service: str, account: str) -> None:
             text=True,
             timeout=_TIMEOUT,
         )
-    except subprocess.TimeoutExpired as e:
+    except subprocess.TimeoutExpired:
         raise KeychainTimeout(
             f"security delete-generic-password timed out after {_TIMEOUT}s"
-        ) from e
+        ) from None
+    except UnicodeDecodeError as e:
+        decode_error = UnicodeDecodeError(e.encoding, b"", e.start, e.end, e.reason)
+    if decode_error is not None:
+        raise decode_error from None
     if result.returncode in (0, _NOT_FOUND_RC):
         return
     raise KeychainError(
-        f"security delete-generic-password failed (rc={result.returncode}): "
-        f"{result.stderr.strip()}"
+        f"security delete-generic-password failed (rc={result.returncode})"
     )
