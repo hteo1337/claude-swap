@@ -582,7 +582,7 @@ def parse_switch_history(log_text: str, limit: int = SWITCH_HISTORY_LIMIT) -> li
             continue
         stamp = match.group()
         try:
-            datetime.fromisoformat(stamp)
+            datetime.strptime(stamp, "%Y-%m-%d %H:%M")
         except ValueError:
             continue
         out.append(f"{m.group(1)} → {m.group(2)}   {stamp}")

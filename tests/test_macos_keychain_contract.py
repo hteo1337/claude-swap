@@ -1478,6 +1478,7 @@ def test_oversized_active_write_uses_private_file_without_secret_in_argv(
     ]
 
 
+@pytest.mark.no_keychain_fake
 def test_keychain_command_errors_omit_subprocess_output(monkeypatch):
     def fail_command(*args, **kwargs):
         return subprocess.CompletedProcess(args, 1, "synthetic stdout", "synthetic stderr")
